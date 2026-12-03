@@ -587,70 +587,132 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
             pass
 
     def _fetch_intro_segments(self, tmdb_id, season, episode, playlist_ready=None, next_box=None):
-        import urllib.request, json, base64
+        import urllib.request, urllib.error, json, base64, uuid
         from xbmc import executeJSONRPC, log as xbmc_log, LOGINFO
+
+        session_id = uuid.uuid4().hex[:8]
         payload = {
+            'session_id': session_id,
             'current_episode': {
                 'episodeid': f"{tmdb_id}.{season}.{episode}",
                 'tvshowid': str(tmdb_id),
                 'season': int(season),
                 'episode': int(episode),
-            }
+            },
         }
+
+        def _notify_upnext(data_obj):
+            try:
+                b64 = base64.b64encode(json.dumps(data_obj).encode('utf-8')).decode('ascii')
+                rpc = {
+                    'jsonrpc': '2.0',
+                    'method': 'JSONRPC.NotifyAll',
+                    'params': {
+                        'sender': 'plugin.video.themoviedb.helper.SIGNAL',
+                        'message': 'Other.upnext_data',
+                        'data': [b64],
+                    },
+                    'id': 1,
+                }
+                executeJSONRPC(json.dumps(rpc))
+                xbmc_log(f"[IntroSkip] Sent upnext_data for tmdb={tmdb_id} S{season}E{episode}: {data_obj}", LOGINFO)
+                return True
+            except Exception as exc:
+                xbmc_log(f"[IntroSkip] NotifyAll failed for tmdb={tmdb_id} S{season}E{episode}: {exc}", LOGINFO)
+                return False
+
         try:
-            url = f"https://api.theintrodb.org/v4/media?tmdb_id={tmdb_id}&season={season}&episode={episode}"
-            req = urllib.request.Request(url, headers={'User-Agent': 'Kodi-TMDbHelper/6.0'})
-            with urllib.request.urlopen(req, timeout=4.0) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
+            urls = [f"https://api.theintrodb.org/v4/media?tmdb_id={tmdb_id}&season={season}&episode={episode}"]
+            imdb_raw = str(self.imdb_id or '').strip()
+            if imdb_raw.startswith('tt'):
+                urls.append(f"https://api.theintrodb.org/v4/media?imdb_id={imdb_raw}&season={season}&episode={episode}")
 
-            mon = Monitor()
-            total_time = self.getTotalTime() if self.isPlayingVideo() else 0
-            waited = 0
-            while total_time <= 0 and self.isPlayingVideo() and waited < 10 and not mon.abortRequested():
-                if mon.waitForAbort(0.5):
-                    break
-                waited += 1
-                total_time = self.getTotalTime() if self.isPlayingVideo() else 0
-            skip_segments = []
-            for seg in (data.get('intro') or []):
-                if not isinstance(seg, dict):
-                    continue
-                end_ms = seg.get('end_ms')
-                if end_ms is None:
-                    continue
-                start_ms = seg.get('start_ms')
-                if start_ms is None:
-                    start_ms = 0
+            data = None
+            for req_url in urls:
+                req = urllib.request.Request(req_url, headers={'User-Agent': 'Kodi-TMDbHelper/6.0'})
                 try:
-                    start_sec = float(start_ms) / 1000.0
-                    end_sec = float(end_ms) / 1000.0
-                except (TypeError, ValueError):
-                    continue
-                if start_sec < 0.0 or end_sec <= start_sec or (end_sec - start_sec) < 3.0:
-                    continue
-                if total_time > 0 and end_sec >= (total_time - 2.0):
-                    continue
-                skip_segments.append({'kind': 'intro', 'start': start_sec, 'end': end_sec})
-
-            if skip_segments:
-                payload['skip_segments'] = skip_segments
-
-            for seg in (data.get('credits') or []):
-                if not isinstance(seg, dict):
-                    continue
-                start_ms = seg.get('start_ms')
-                if start_ms is not None:
-                    try:
-                        credits_ms = float(start_ms)
-                    except (TypeError, ValueError):
+                    with urllib.request.urlopen(req, timeout=4.0) as resp:
+                        data = json.loads(resp.read().decode('utf-8'))
+                    break
+                except urllib.error.HTTPError as http_err:
+                    if http_err.code == 404:
                         continue
-                    if credits_ms > 60000:
-                        credits_start = credits_ms / 1000.0
-                        if total_time > 0 and (total_time * 0.70) <= credits_start < (total_time - 30.0):
-                            payload['notification_offset'] = int(credits_start)
+                    raise
+
+            if isinstance(data, dict):
+                mon = Monitor()
+                total_time = self.getTotalTime() if self.isPlayingVideo() else 0
+                waited = 0
+                while total_time <= 0 and self.isPlayingVideo() and waited < 10 and not mon.abortRequested():
+                    if mon.waitForAbort(0.5):
                         break
+                    waited += 1
+                    total_time = self.getTotalTime() if self.isPlayingVideo() else 0
+
+                skip_segments = []
+                for seg_kind in ('recap', 'intro'):
+                    candidates = []
+                    for seg in (data.get(seg_kind) or []):
+                        if not isinstance(seg, dict):
+                            continue
+                        end_ms = seg.get('end_ms')
+                        if end_ms is None:
+                            continue
+                        start_ms = seg.get('start_ms')
+                        if start_ms is None:
+                            start_ms = 0
+                        try:
+                            start_sec = float(start_ms) / 1000.0
+                            end_sec = float(end_ms) / 1000.0
+                        except (TypeError, ValueError):
+                            continue
+                        if start_sec < 0.0 or end_sec <= start_sec or (end_sec - start_sec) < 3.0:
+                            continue
+                        if total_time > 0 and end_sec >= (total_time - 2.0):
+                            continue
+                        try:
+                            conf = float(seg.get('confidence')) if seg.get('confidence') is not None else 0.5
+                        except (TypeError, ValueError):
+                            conf = 0.5
+                        try:
+                            sub_count = int(seg.get('submission_count') or 1)
+                        except (TypeError, ValueError):
+                            sub_count = 1
+                        score = conf + (sub_count * 0.001)
+                        candidates.append((score, start_sec, end_sec))
+
+                    candidates.sort(key=lambda item: (-item[0], item[1]))
+                    accepted = []
+                    for _score, start_sec, end_sec in candidates:
+                        if any(not (end_sec <= acc_start or start_sec >= acc_end) for acc_start, acc_end in accepted):
+                            continue
+                        accepted.append((start_sec, end_sec))
+                        skip_segments.append({'kind': seg_kind, 'start': start_sec, 'end': end_sec})
+
+                skip_segments.sort(key=lambda item: item['start'])
+                if skip_segments:
+                    payload['skip_segments'] = skip_segments
+
+                for seg in (data.get('credits') or []):
+                    if not isinstance(seg, dict):
+                        continue
+                    start_ms = seg.get('start_ms')
+                    if start_ms is not None:
+                        try:
+                            credits_ms = float(start_ms)
+                        except (TypeError, ValueError):
+                            continue
+                        if credits_ms > 60000:
+                            credits_start = credits_ms / 1000.0
+                            if total_time > 0 and (total_time * 0.70) <= credits_start < (total_time - 30.0):
+                                payload['notification_offset'] = int(credits_start)
+                            break
         except Exception as e:
             xbmc_log(f"[IntroSkip] Lookup failed for tmdb={tmdb_id} S{season}E{episode}: {e}", LOGINFO)
+
+        sent_initial = False
+        if payload.get('skip_segments') and playlist_ready is not None and not playlist_ready.is_set():
+            sent_initial = _notify_upnext(dict(payload))
 
         if playlist_ready is not None:
             playlist_ready.wait(timeout=6.0)
@@ -664,19 +726,7 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
         if not payload.get('next_episode') and not payload.get('skip_segments') and not payload.get('notification_offset'):
             return
 
-        try:
-            b64 = base64.b64encode(json.dumps(payload).encode('utf-8')).decode('ascii')
-            rpc = {
-                'jsonrpc': '2.0',
-                'method': 'JSONRPC.NotifyAll',
-                'params': {
-                    'sender': 'plugin.video.themoviedb.helper.SIGNAL',
-                    'message': 'Other.upnext_data',
-                    'data': [b64]
-                },
-                'id': 1
-            }
-            executeJSONRPC(json.dumps(rpc))
-            xbmc_log(f"[IntroSkip] Sent upnext_data for tmdb={tmdb_id} S{season}E{episode}: {payload}", LOGINFO)
-        except Exception as e:
-            xbmc_log(f"[IntroSkip] NotifyAll failed for tmdb={tmdb_id} S{season}E{episode}: {e}", LOGINFO)
+        if sent_initial and not payload.get('next_episode') and not payload.get('play_url'):
+            return
+
+        _notify_upnext(payload)

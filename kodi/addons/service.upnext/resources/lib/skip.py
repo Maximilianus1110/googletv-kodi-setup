@@ -45,8 +45,10 @@ def parse_segments(data):
     return sorted(segments, key=lambda segment: segment[1])
 
 
-def active_segment(segments, play_time):
+def active_segment(segments, play_time, handled=()):
     for segment in segments:
+        if segment in handled:
+            continue
         if segment[1] <= play_time < segment[2] - END_MARGIN:
             return segment
     return None
@@ -58,6 +60,7 @@ class SkipButton(WindowXMLDialog):
     def __init__(self, *args, **kwargs):
         self.on_skip = kwargs.pop('on_skip', None)
         self.label = kwargs.pop('label', '')
+        self.kind = kwargs.pop('kind', 'intro')
         self.dismissed = False
         if OS_MACHINE[0:5] == 'armv7':
             WindowXMLDialog.__init__(self)
@@ -66,6 +69,8 @@ class SkipButton(WindowXMLDialog):
 
     def onInit(self):  # pylint: disable=invalid-name
         self.setProperty('label', self.label)
+        self.setProperty('kind', self.kind)
+        self.setProperty('wide', 'true' if len(self.label or '') > 16 else 'false')
         try:
             self.setFocusId(BUTTON)
         except RuntimeError:
@@ -83,8 +88,8 @@ class SkipButton(WindowXMLDialog):
             self.close()
 
 
-def make_button(label, on_skip):
-    return SkipButton('script-upnext-skip.xml', addon_path(), 'default', '1080i', label=label, on_skip=on_skip)
+def make_button(label, on_skip, kind='intro'):
+    return SkipButton('script-upnext-skip.xml', addon_path(), 'default', '1080i', label=label, on_skip=on_skip, kind=kind)
 
 
 class Skipper:
@@ -109,6 +114,7 @@ class Skipper:
 
     def skip(self, segment):
         self.handled.add(segment)
+        self.hide()
         try:
             now = self.player.getTime()
         except RuntimeError:
@@ -125,7 +131,7 @@ class Skipper:
         if not get_setting_bool('enableSkipSegments', default=True):
             self.hide()
             return
-        segment = active_segment(parse_segments(data), play_time)
+        segment = active_segment(parse_segments(data), play_time, self.handled)
         if segment != self.current:
             self.hide()
             self.current = segment
@@ -139,5 +145,8 @@ class Skipper:
             self.skip(segment)
             return
         if self.button is None:
-            self.button = self.button_factory(localize(LABELS[segment[0]]), lambda: self.skip(segment))
+            try:
+                self.button = self.button_factory(localize(LABELS[segment[0]]), lambda: self.skip(segment), kind=segment[0])
+            except TypeError:
+                self.button = self.button_factory(localize(LABELS[segment[0]]), lambda: self.skip(segment))
             self.button.show()

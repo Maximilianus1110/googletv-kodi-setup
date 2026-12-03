@@ -278,10 +278,14 @@ class UpNextMonitor(Monitor):
             self.log('Received data from sender %s is not JSON: %s' % (sender, data), 2)
             return
 
+        prev_session = (self.api.data or {}).get('session_id') if isinstance(self.api.data, dict) else None
+        new_session = decoded_data.get('session_id') if isinstance(decoded_data, dict) else None
+
         self.clear_sleep_state()
         self._playback_state = None
         self._waiting_for = None
-        self.skipper.reset()
+        if not prev_session or prev_session != new_session:
+            self.skipper.reset()
         self.playback_manager.handle_demo()
         decoded_data.update(id='%s_play_action' % sender.replace('.SIGNAL', ''))
         self.api.addon_data_received(decoded_data, encoding=encoding)
