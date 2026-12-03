@@ -6,29 +6,68 @@ from tmdbhelper.lib.addon.tmdate import set_timestamp
 
 
 class PlayerScrobbler():
-    def __init__(self, total_time, provider, syncdata):
+    def __init__(self, total_time, provider, syncdata, item_meta=None):
         self.provider = provider
         self.syncdata = syncdata
         self.start_time = 0
         self.frozen_time = None
         self.total_time = total_time
-        self.tvdb_id = self.playerstring.get('tvdb_id')
-        self.imdb_id = self.playerstring.get('imdb_id')
-        self.tmdb_id = self.playerstring.get('tmdb_id')
-        self.tmdb_type = self.playerstring_get_tmdb_type()
-        self.season = int(self.playerstring.get('season') or 0)
-        self.episode = int(self.playerstring.get('episode') or 0)
+        self._init_item_identity(item_meta)
         self.stopped = False
         self.started = False
         self.syncing = False
 
-    def playerstring_get_tmdb_type(self):
-        tmdb_type = self.playerstring.get('tmdb_type')
+    @staticmethod
+    def _normalize_tmdb_type(tmdb_type):
         if tmdb_type in ('movie', ):
             return 'movie'
         if tmdb_type in ('season', 'episode', 'tv'):
             return 'tv'
         return ''
+
+    def _init_item_identity(self, item_meta=None):
+        ps = self.playerstring if isinstance(self.playerstring, dict) else {}
+        ps_type = self._normalize_tmdb_type(ps.get('tmdb_type'))
+        ps_id = ps.get('tmdb_id')
+        ps_season = int(ps.get('season') or 0)
+        ps_episode = int(ps.get('episode') or 0)
+
+        meta = item_meta if isinstance(item_meta, dict) else {}
+        meta_type = self._normalize_tmdb_type(meta.get('tmdb_type'))
+        meta_id = meta.get('tmdb_id')
+        meta_season = int(meta.get('season') or 0)
+        meta_episode = int(meta.get('episode') or 0)
+
+        use_meta = False
+        if meta_type and meta_id:
+            if not ps_type or not ps_id:
+                use_meta = True
+            elif f'{ps_type}' != f'{meta_type}' or f'{ps_id}' != f'{meta_id}':
+                use_meta = True
+            elif meta_type == 'tv' and meta_episode > 0 and (ps_season != meta_season or ps_episode != meta_episode):
+                use_meta = True
+
+        if use_meta:
+            self.tmdb_type = meta_type
+            self.tmdb_id = meta_id
+            self.season = meta_season if meta_type == 'tv' else 0
+            self.episode = meta_episode if meta_type == 'tv' else 0
+            self.imdb_id = meta.get('imdb_id') or ps.get('imdb_id')
+            self.tvdb_id = meta.get('tvdb_id') or ps.get('tvdb_id')
+        else:
+            self.tvdb_id = ps.get('tvdb_id') or meta.get('tvdb_id')
+            self.imdb_id = ps.get('imdb_id') or meta.get('imdb_id')
+            self.tmdb_id = ps_id
+            self.tmdb_type = ps_type
+            self.season = ps_season
+            self.episode = ps_episode
+
+    def playerstring_get_tmdb_type(self):
+        return self._normalize_tmdb_type(self.playerstring.get('tmdb_type'))
+
+    def update_total_time(self, total_time):
+        if total_time and total_time > 0:
+            self.total_time = total_time
 
     @cached_property
     def request(self):
@@ -89,7 +128,9 @@ class PlayerScrobbler():
 
     @property
     def progress(self):
-        return ((self.current_time / self.total_time) * 100)
+        if not self.total_time:
+            return 0.0
+        return max(0.0, min(100.0, (self.current_time / self.total_time) * 100))
 
     @cached_property
     def playerstring(self):
@@ -189,9 +230,9 @@ class PlayerScrobbler():
         )
 
 
-def PlayerScrobblerFactory(total_time):
+def PlayerScrobblerFactory(total_time, item_meta=None):
     from tmdbhelper.lib.sync.datasync import SyncDataFactory
     from tmdbhelper.lib.monitor.scrobblers import PlayerScrobblers
     syncdata = SyncDataFactory()
     providers = syncdata.registry.get_selected_providers('scrobbling')
-    return PlayerScrobblers(total_time, providers, syncdata)
+    return PlayerScrobblers(total_time, providers, syncdata, item_meta=item_meta)

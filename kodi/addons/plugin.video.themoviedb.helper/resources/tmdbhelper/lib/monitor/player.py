@@ -60,6 +60,10 @@ class PlayerItem():
             meta['Episode'] = info_tag.getEpisode()
             meta['UniqueID.tvshow.tmdb'] = info_tag.getUniqueID('tvshow.tmdb')
             meta['UniqueID.tmdb'] = info_tag.getUniqueID('tmdb')
+            meta['UniqueID.tvshow.tvdb'] = info_tag.getUniqueID('tvshow.tvdb')
+            meta['UniqueID.tvdb'] = info_tag.getUniqueID('tvdb')
+            meta['UniqueID.tvshow.imdb'] = info_tag.getUniqueID('tvshow.imdb')
+            meta['UniqueID.imdb'] = info_tag.getUniqueID('imdb')
 
         return meta
 
@@ -79,7 +83,15 @@ class PlayerItem():
 
     @property
     def imdb_id(self):
-        return self.meta.get('IMDBNumber')
+        if self.dbtype == 'episode':
+            return self.meta.get('UniqueID.tvshow.imdb') or self.meta.get('IMDBNumber') or self.meta.get('UniqueID.imdb')
+        return self.meta.get('IMDBNumber') or self.meta.get('UniqueID.imdb')
+
+    @property
+    def tvdb_id(self):
+        if self.dbtype == 'episode':
+            return self.meta.get('UniqueID.tvshow.tvdb') or self.meta.get('UniqueID.tvdb')
+        return self.meta.get('UniqueID.tvdb')
 
     @property
     def query(self):
@@ -273,10 +285,15 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
     def scrobbler_sync(self):
         if not self.scrobbler or not self.isPlayingVideo():
             return
-        try:
-            if (self.getTime() / self.getTotalTime()) < 0.8:
-                return
-        except ZeroDivisionError:
+        total_time = self.getTotalTime()
+        if total_time <= 0:
+            return
+        if hasattr(self.scrobbler, 'update_total_time'):
+            self.scrobbler.update_total_time(total_time)
+        if not getattr(self.scrobbler, 'has_started', True):
+            self.scrobbler_start()
+            return
+        if (self.getTime() / total_time) < 0.8:
             return
         self.scrobbler_update()
         self.scrobbler.sync(self.tmdb_type, self.tmdb_id)
@@ -286,7 +303,20 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
             return
         if self.previous_item and self.current_item and self.current_item != self.previous_item:
             return
+        total_time = self.getTotalTime()
+        if total_time and total_time > 0 and hasattr(self.scrobbler, 'update_total_time'):
+            self.scrobbler.update_total_time(total_time)
         self.scrobbler.update_time(self.tmdb_type, self.tmdb_id, self.getTime())
+
+    def get_scrobbler_item_meta(self):
+        return {
+            'tmdb_type': self.tmdb_type,
+            'tmdb_id': self.tmdb_id,
+            'season': self.season,
+            'episode': self.episode,
+            'imdb_id': self.imdb_id,
+            'tvdb_id': self.tvdb_id,
+        }
 
     @cached_property
     def player_item(self):
@@ -311,6 +341,10 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
     @property
     def imdb_id(self):
         return self.player_item.imdb_id
+
+    @property
+    def tvdb_id(self):
+        return self.player_item.tvdb_id
 
     @property
     def query(self):
@@ -436,9 +470,8 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
         if self.previous_item and self.current_item == self.previous_item:
             return
 
-        # Update scrobbler
+        # Stop previous scrobbler cleanly before clearing state
         self.scrobbler_stop()
-        self.scrobbler = PlayerScrobblerFactory(total_time=self.getTotalTime())
 
         # Clear properties and store the last cleared item
         self.previous_item = self.current_item
@@ -446,14 +479,36 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
 
         # Extra info only for Movies and Episodes. Exit early and only update monitor art for other types. TODO: Maybe get extra PVR info?
         if self.dbtype not in ('movie', 'episode', ):
+            self.scrobbler = PlayerScrobblerFactory(total_time=self.getTotalTime())
             self.update_artwork()
             return
 
+        # Launch intro/recap lookup & autoplay queueing IMMEDIATELY before synchronous
+        # artwork crop/blur and ratings network calls so 0:00 recaps are never missed.
+        self.queue_autoplay_episodes()
+        self._apply_nightmode_if_active()
+
+        # Initialize scrobbler with authoritative live VideoInfoTag metadata so UpNext
+        # autoplay, stream switches, and startup races always scrobble the exact item.
+        try:
+            self.scrobbler = PlayerScrobblerFactory(
+                total_time=self.getTotalTime(),
+                item_meta=self.get_scrobbler_item_meta(),
+            )
+        except Exception:
+            self.scrobbler = None
+
         # Update our artwork manipulation cropped logo
-        self.update_artwork()
+        try:
+            self.update_artwork()
+        except Exception:
+            pass
 
         # Update ratings
-        self.set_ratings_properties({'ratings': self.player_item.get_ratings()})
+        try:
+            self.set_ratings_properties({'ratings': self.player_item.get_ratings()})
+        except Exception:
+            pass
 
         # Update our properties
         self.set_properties(self.details)
@@ -465,9 +520,6 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
             self.set_property('playing.episode', self.episode)
         if self.dbtype:
             self.set_property('playing.dbtype', self.dbtype)
-
-        self.queue_autoplay_episodes()
-        self._apply_nightmode_if_active()
 
         # Start the selected scrobblers after any resume seek.
         self.wait_for_seek(10)
@@ -489,15 +541,21 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
         if not self.tmdb_id or self.season is None or self.episode is None:
             return
         from tmdbhelper.lib.addon.thread import SafeThread
-        SafeThread(target=self._queue_episodes_worker, args=(self.tmdb_id, self.season, self.episode)).start()
+        SafeThread(
+            target=self._queue_episodes_worker,
+            args=(self.tmdb_id, self.season, self.episode, self.tvdb_id, self.imdb_id),
+        ).start()
 
-    def _queue_episodes_worker(self, tmdb_id, season, episode):
+    def _queue_episodes_worker(self, tmdb_id, season, episode, tvdb_id=None, imdb_id=None):
         import threading
         from xbmc import PlayList, PLAYLIST_VIDEO, Monitor
         from tmdbhelper.lib.addon.thread import SafeThread
         playlist_ready = threading.Event()
         next_box = {}
-        SafeThread(target=self._fetch_intro_segments, args=(tmdb_id, season, episode, playlist_ready, next_box)).start()
+        SafeThread(
+            target=self._fetch_intro_segments,
+            args=(tmdb_id, season, episode, playlist_ready, next_box, tvdb_id, imdb_id),
+        ).start()
         m = Monitor()
         next_season = int(season)
         next_episode = int(episode) + 1
@@ -586,7 +644,75 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
         except Exception:
             pass
 
-    def _fetch_intro_segments(self, tmdb_id, season, episode, playlist_ready=None, next_box=None):
+    @staticmethod
+    def _parse_introdb_response(data, total_time=0):
+        skip_segments = []
+        raw_counts = {'recap': 0, 'intro': 0}
+        notification_offset = None
+        if not isinstance(data, dict):
+            return skip_segments, notification_offset, raw_counts
+
+        for seg_kind in ('recap', 'intro'):
+            raw_list = data.get(seg_kind) or []
+            raw_counts[seg_kind] = len(raw_list) if isinstance(raw_list, list) else 0
+            candidates = []
+            for seg in raw_list:
+                if not isinstance(seg, dict):
+                    continue
+                end_ms = seg.get('end_ms')
+                if end_ms is None:
+                    continue
+                start_ms = seg.get('start_ms')
+                if start_ms is None:
+                    start_ms = 0
+                try:
+                    start_sec = float(start_ms) / 1000.0
+                    end_sec = float(end_ms) / 1000.0
+                except (TypeError, ValueError):
+                    continue
+                if start_sec < 0.0 or end_sec <= start_sec or (end_sec - start_sec) < 3.0:
+                    continue
+                if total_time > 0 and end_sec >= (total_time - 2.0):
+                    continue
+                try:
+                    conf = float(seg.get('confidence')) if seg.get('confidence') is not None else 0.5
+                except (TypeError, ValueError):
+                    conf = 0.5
+                try:
+                    sub_count = int(seg.get('submission_count') or 1)
+                except (TypeError, ValueError):
+                    sub_count = 1
+                score = conf + (sub_count * 0.001)
+                candidates.append((score, start_sec, end_sec))
+
+            candidates.sort(key=lambda item: (-item[0], item[1]))
+            accepted = []
+            for _score, start_sec, end_sec in candidates:
+                if any(not (end_sec <= acc_start or start_sec >= acc_end) for acc_start, acc_end in accepted):
+                    continue
+                accepted.append((start_sec, end_sec))
+                skip_segments.append({'kind': seg_kind, 'start': start_sec, 'end': end_sec})
+
+        skip_segments.sort(key=lambda item: item['start'])
+
+        for seg in (data.get('credits') or []):
+            if not isinstance(seg, dict):
+                continue
+            start_ms = seg.get('start_ms')
+            if start_ms is not None:
+                try:
+                    credits_ms = float(start_ms)
+                except (TypeError, ValueError):
+                    continue
+                if credits_ms > 60000:
+                    credits_start = credits_ms / 1000.0
+                    if total_time > 0 and (total_time * 0.70) <= credits_start < (total_time - 30.0):
+                        notification_offset = int(credits_start)
+                    break
+
+        return skip_segments, notification_offset, raw_counts
+
+    def _fetch_intro_segments(self, tmdb_id, season, episode, playlist_ready=None, next_box=None, tvdb_id=None, imdb_id=None):
         import urllib.request, urllib.error, json, base64, uuid
         from xbmc import executeJSONRPC, log as xbmc_log, LOGINFO
 
@@ -621,92 +747,105 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
                 xbmc_log(f"[IntroSkip] NotifyAll failed for tmdb={tmdb_id} S{season}E{episode}: {exc}", LOGINFO)
                 return False
 
+        def _valid_int_id(val):
+            try:
+                return int(str(val).strip()) > 0
+            except (TypeError, ValueError):
+                return False
+
         try:
-            urls = [f"https://api.theintrodb.org/v4/media?tmdb_id={tmdb_id}&season={season}&episode={episode}"]
-            imdb_raw = str(self.imdb_id or '').strip()
-            if imdb_raw.startswith('tt'):
-                urls.append(f"https://api.theintrodb.org/v4/media?imdb_id={imdb_raw}&season={season}&episode={episode}")
-
-            data = None
-            for req_url in urls:
-                req = urllib.request.Request(req_url, headers={'User-Agent': 'Kodi-TMDbHelper/6.0'})
-                try:
-                    with urllib.request.urlopen(req, timeout=4.0) as resp:
-                        data = json.loads(resp.read().decode('utf-8'))
+            # Brief non-blocking wait (max 1.0s) so duration_ms can be included without delaying 0:00 recaps
+            mon = Monitor()
+            total_time = self.getTotalTime() if self.isPlayingVideo() else 0
+            waited = 0
+            while total_time <= 0 and self.isPlayingVideo() and waited < 5 and not mon.abortRequested():
+                if mon.waitForAbort(0.2):
                     break
-                except urllib.error.HTTPError as http_err:
-                    if http_err.code == 404:
-                        continue
-                    raise
-
-            if isinstance(data, dict):
-                mon = Monitor()
+                waited += 1
                 total_time = self.getTotalTime() if self.isPlayingVideo() else 0
-                waited = 0
-                while total_time <= 0 and self.isPlayingVideo() and waited < 10 and not mon.abortRequested():
-                    if mon.waitForAbort(0.5):
-                        break
-                    waited += 1
-                    total_time = self.getTotalTime() if self.isPlayingVideo() else 0
 
-                skip_segments = []
-                for seg_kind in ('recap', 'intro'):
-                    candidates = []
-                    for seg in (data.get(seg_kind) or []):
-                        if not isinstance(seg, dict):
-                            continue
-                        end_ms = seg.get('end_ms')
-                        if end_ms is None:
-                            continue
-                        start_ms = seg.get('start_ms')
-                        if start_ms is None:
-                            start_ms = 0
-                        try:
-                            start_sec = float(start_ms) / 1000.0
-                            end_sec = float(end_ms) / 1000.0
-                        except (TypeError, ValueError):
-                            continue
-                        if start_sec < 0.0 or end_sec <= start_sec or (end_sec - start_sec) < 3.0:
-                            continue
-                        if total_time > 0 and end_sec >= (total_time - 2.0):
-                            continue
-                        try:
-                            conf = float(seg.get('confidence')) if seg.get('confidence') is not None else 0.5
-                        except (TypeError, ValueError):
-                            conf = 0.5
-                        try:
-                            sub_count = int(seg.get('submission_count') or 1)
-                        except (TypeError, ValueError):
-                            sub_count = 1
-                        score = conf + (sub_count * 0.001)
-                        candidates.append((score, start_sec, end_sec))
+            duration_ms = int(total_time * 1000) if total_time > 0 else 0
+            dur_q = f"&duration_ms={duration_ms}" if duration_ms > 0 else ""
 
-                    candidates.sort(key=lambda item: (-item[0], item[1]))
-                    accepted = []
-                    for _score, start_sec, end_sec in candidates:
-                        if any(not (end_sec <= acc_start or start_sec >= acc_end) for acc_start, acc_end in accepted):
-                            continue
-                        accepted.append((start_sec, end_sec))
-                        skip_segments.append({'kind': seg_kind, 'start': start_sec, 'end': end_sec})
+            tvdb_raw = str(tvdb_id if tvdb_id is not None else (getattr(self, 'tvdb_id', None) or '')).strip()
+            imdb_raw = str(imdb_id if imdb_id is not None else (getattr(self, 'imdb_id', None) or '')).strip()
 
-                skip_segments.sort(key=lambda item: item['start'])
-                if skip_segments:
-                    payload['skip_segments'] = skip_segments
+            # Check already-cached player_item details (no blocking network call) for tvdb/imdb if missing
+            if (not tvdb_raw or not imdb_raw.startswith('tt')) and hasattr(self, 'player_item'):
+                cached_base = getattr(self.player_item, '__dict__', {}).get('baseitem') or {}
+                cached_ids = (cached_base.get('listitem') or {}).get('unique_ids') or {}
+                if not tvdb_raw and cached_ids.get('tvdb'):
+                    tvdb_raw = str(cached_ids.get('tvdb')).strip()
+                if not imdb_raw.startswith('tt') and cached_ids.get('imdb'):
+                    imdb_raw = str(cached_ids.get('imdb')).strip()
 
-                for seg in (data.get('credits') or []):
-                    if not isinstance(seg, dict):
-                        continue
-                    start_ms = seg.get('start_ms')
-                    if start_ms is not None:
-                        try:
-                            credits_ms = float(start_ms)
-                        except (TypeError, ValueError):
-                            continue
-                        if credits_ms > 60000:
-                            credits_start = credits_ms / 1000.0
-                            if total_time > 0 and (total_time * 0.70) <= credits_start < (total_time - 30.0):
-                                payload['notification_offset'] = int(credits_start)
-                            break
+            base_q = f"season={int(season)}&episode={int(episode)}&details=true"
+            urls = []
+            # Priority 1: TVDB (native TheIntroDB v4 identity — fastest, avoids server-side TMDB->TVDB lookup)
+            if _valid_int_id(tvdb_raw):
+                if dur_q:
+                    urls.append(f"https://api.theintrodb.org/v4/media?tvdb_id={tvdb_raw}&{base_q}{dur_q}")
+                urls.append(f"https://api.theintrodb.org/v4/media?tvdb_id={tvdb_raw}&{base_q}")
+            # Priority 2: TMDB
+            if _valid_int_id(tmdb_id):
+                if dur_q and not _valid_int_id(tvdb_raw):
+                    urls.append(f"https://api.theintrodb.org/v4/media?tmdb_id={tmdb_id}&{base_q}{dur_q}")
+                urls.append(f"https://api.theintrodb.org/v4/media?tmdb_id={tmdb_id}&{base_q}")
+            # Priority 3: IMDb
+            if imdb_raw.startswith('tt'):
+                urls.append(f"https://api.theintrodb.org/v4/media?imdb_id={imdb_raw}&{base_q}")
+
+            best_segments = []
+            best_offset = None
+            last_counts = {'recap': 0, 'intro': 0}
+
+            for req_url in urls:
+                req = urllib.request.Request(
+                    req_url,
+                    headers={'User-Agent': 'Kodi-TMDbHelper/6.0', 'Accept': 'application/json'},
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=8.0) as resp:
+                        data = json.loads(resp.read().decode('utf-8'))
+                except urllib.error.HTTPError as http_err:
+                    xbmc_log(f"[IntroSkip] HTTP {http_err.code} for {req_url}", LOGINFO)
+                    continue
+                except Exception as req_err:
+                    xbmc_log(f"[IntroSkip] Request error for {req_url}: {req_err}", LOGINFO)
+                    continue
+
+                if not isinstance(data, dict):
+                    continue
+
+                # Refresh total_time in case duration became available during HTTP fetch
+                if total_time <= 0 and self.isPlayingVideo():
+                    total_time = self.getTotalTime()
+
+                segs, offset, counts = self._parse_introdb_response(data, total_time=total_time)
+                last_counts = counts
+                if offset is not None and best_offset is None:
+                    best_offset = offset
+                if segs:
+                    best_segments = segs
+                    xbmc_log(
+                        f"[IntroSkip] Matched {req_url} (raw recap={counts['recap']}, intro={counts['intro']}) -> {segs}",
+                        LOGINFO,
+                    )
+                    break
+                xbmc_log(
+                    f"[IntroSkip] No usable skip_segments from {req_url} (raw recap={counts['recap']}, intro={counts['intro']})",
+                    LOGINFO,
+                )
+
+            if best_segments:
+                payload['skip_segments'] = best_segments
+            else:
+                xbmc_log(
+                    f"[IntroSkip] No skip_segments found for tmdb={tmdb_id} tvdb={tvdb_raw} imdb={imdb_raw} S{season}E{episode} (raw={last_counts})",
+                    LOGINFO,
+                )
+            if best_offset is not None:
+                payload['notification_offset'] = best_offset
         except Exception as e:
             xbmc_log(f"[IntroSkip] Lookup failed for tmdb={tmdb_id} S{season}E{episode}: {e}", LOGINFO)
 

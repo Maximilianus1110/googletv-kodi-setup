@@ -15,6 +15,7 @@ from utils import addon_path, get_setting_bool, localize, log as ulog
 
 SKIPPABLE = ('intro', 'recap')
 LABELS = {'intro': 30052, 'recap': 30053}
+FALLBACK_LABELS = {'intro': 'Intro skip', 'recap': 'Was bisher geschah überspringen'}
 AUTO_SKIP_SETTINGS = {'intro': 'autoSkipIntro', 'recap': 'autoSkipRecap'}
 # No button for the last second of a range: the skip would land where playback already is.
 END_MARGIN = 1.0
@@ -46,10 +47,14 @@ def parse_segments(data):
 
 
 def active_segment(segments, play_time, handled=()):
+    try:
+        pos = max(0.0, float(play_time))
+    except (TypeError, ValueError):
+        return None
     for segment in segments:
         if segment in handled:
             continue
-        if segment[1] <= play_time < segment[2] - END_MARGIN:
+        if segment[1] <= pos < segment[2] - END_MARGIN:
             return segment
     return None
 
@@ -71,6 +76,12 @@ class SkipButton(WindowXMLDialog):
         self.setProperty('label', self.label)
         self.setProperty('kind', self.kind)
         self.setProperty('wide', 'true' if len(self.label or '') > 16 else 'false')
+        try:
+            ctrl = self.getControl(BUTTON)
+            if self.label and hasattr(ctrl, 'setLabel'):
+                ctrl.setLabel(self.label)
+        except RuntimeError:
+            pass
         try:
             self.setFocusId(BUTTON)
         except RuntimeError:
@@ -124,7 +135,7 @@ class Skipper:
             # popup held the monitor): skipping now would jump backwards.
             log('Not skipping %s: playback is already past %.0f s' % (segment[0], segment[2]))
             return
-        log('Skipping %s from %.0f to %.0f s' % segment)
+        log('Skipping %s from %.0f to %.0f s' % segment, level=1)
         self.player.seekTime(segment[2])
 
     def update(self, data, play_time):
@@ -145,8 +156,10 @@ class Skipper:
             self.skip(segment)
             return
         if self.button is None:
+            label = localize(LABELS[segment[0]]) or FALLBACK_LABELS.get(segment[0], '')
+            log('Showing %s button (%.0f -> %.0f s): %s' % (segment[0], segment[1], segment[2], label), level=1)
             try:
-                self.button = self.button_factory(localize(LABELS[segment[0]]), lambda: self.skip(segment), kind=segment[0])
+                self.button = self.button_factory(label, lambda: self.skip(segment), kind=segment[0])
             except TypeError:
-                self.button = self.button_factory(localize(LABELS[segment[0]]), lambda: self.skip(segment))
+                self.button = self.button_factory(label, lambda: self.skip(segment))
             self.button.show()

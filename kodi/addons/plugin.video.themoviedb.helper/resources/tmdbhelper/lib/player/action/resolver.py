@@ -71,8 +71,8 @@ class PlayerResolverBase:
     def execute_seturl(self):
         from xbmcplugin import setResolvedUrl
         kodi_log(['lib.player - resolving path to url\n', self.path, f'\nPlaylist {bool(self.playlist)}'], 1)  # Print self.playlist to log to make sure property initialises
-        setResolvedUrl(self.handle, True, self.listitem)
         self.update_playerstring()
+        setResolvedUrl(self.handle, True, self.listitem)
 
     """
     Player
@@ -81,8 +81,8 @@ class PlayerResolverBase:
     def execute_player(self):
         from xbmc import Player
         kodi_log(['lib.player - playing path with xbmc.Player():\n', self.action, f'\nPlaylist {bool(self.playlist)}'], 1)
-        Player().play(self.playlist) if self.playlist else Player().play(self.action, self.listitem)
         self.update_playerstring()
+        Player().play(self.playlist) if self.playlist else Player().play(self.action, self.listitem)
 
     """
     Action
