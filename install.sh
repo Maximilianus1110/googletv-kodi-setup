@@ -246,14 +246,15 @@ import datetime, sqlite3, sys
 conn = sqlite3.connect(sys.argv[1])
 cur = conn.cursor()
 now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-cur.execute("SELECT id FROM installed WHERE addonID = ?", ("script.googletv.updater",))
-if cur.fetchone():
-    cur.execute("UPDATE installed SET enabled = 1, disabledReason = 0 WHERE addonID = ?", ("script.googletv.updater",))
-else:
-    cur.execute(
-        "INSERT INTO installed (addonID, enabled, installDate, lastUpdated, origin, disabledReason) VALUES (?, 1, ?, ?, ?, 0)",
-        ("script.googletv.updater", now, now, ""),
-    )
+for addon_id in ("script.googletv.updater", "script.module.tmdbhelper.sync.trakt", "script.module.tmdbhelper.sync.kodi"):
+    cur.execute("SELECT id FROM installed WHERE addonID = ?", (addon_id,))
+    if cur.fetchone():
+        cur.execute("UPDATE installed SET enabled = 1, disabledReason = 0 WHERE addonID = ?", (addon_id,))
+    else:
+        cur.execute(
+            "INSERT INTO installed (addonID, enabled, installDate, lastUpdated, origin, disabledReason) VALUES (?, 1, ?, ?, ?, 0)",
+            (addon_id, now, now, ""),
+        )
 conn.commit()
 conn.close()
 ' "$TMP_ADDONS_DB"
