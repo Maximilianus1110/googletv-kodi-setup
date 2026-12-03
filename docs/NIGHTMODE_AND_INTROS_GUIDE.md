@@ -9,7 +9,7 @@
 
 | Funktion | Auslöser | Kern-Dateien & Funktionen | Verhalten im Überblick |
 | :--- | :--- | :--- | :--- |
-| **[1. Intro & „Was bisher geschah“ überspringen](#1-intro--was-bisher-geschah-berspringen-theintrodb--manuelles-skip-overlay)** | Automatische Einblendung während eines erkannten Rückblicks (`recap`) oder Intros (`intro`); Bestätigung mit **Mitte / OK** | `tmdbhelper/.../monitor/player.py` → `_fetch_intro_segments()`<br>`service.upnext/.../skip.py` → `Skipper`, `SkipButton`<br>`service.upnext/.../monitor.py` → `onNotification()`<br>`skin.arctic.fuse.2/1080i/script-upnext-skip.xml` | Fragt beim Episodenstart (auch nach Staffelwechsel, inkl. `imdb_id`-Fallback bei HTTP 404) TheIntroDB v4 für **`recap`** und **`intro`** ab. Sendet erkannte Segmente sofort an `service.upnext` (`session_id`) und blendet während `[start, end - 1.0s)` unten rechts den vorfokussierten Button **`Was bisher geschah überspringen`** (breite 580px-Pill) bzw. **`Intro skip`** (kompakte 260px-Pill) ein (Control `3010`). **Kein Auto-Skip** (`autoSkipIntro = false`, `autoSkipRecap = false`). |
+| **[1. Intro & „Was bisher geschah“ überspringen](#1-intro--was-bisher-geschah-berspringen-theintrodb--manuelles-skip-overlay)** | Automatische Einblendung während eines erkannten Rückblicks (`recap`) oder Intros (`intro`); Bestätigung mit **Mitte / OK** | `xstreamscraper/.../scraper.py` → `get_details()`, `_listitem()`<br>`tmdbhelper/.../monitor/player.py` → `get_playingitem()`, `_fetch_intro_segments()`<br>`service.upnext/.../skip.py` → `Skipper`, `SkipButton`<br>`service.upnext/.../monitor.py` → `onNotification()`<br>`skin.arctic.fuse.2/1080i/script-upnext-skip.xml` | Startet beim Episodenstart **sofort vor Artwork/Ratings** die TheIntroDB-v4-Abfrage (`details=true`, Timeout `8s`, Priorität `tvdb_id` → `tmdb_id` → `imdb_id` inkl. `duration_ms` & Fallback). Sendet erkannte **`recap`**- und **`intro`**-Segmente sofort an `service.upnext` (`session_id`) und blendet unten rechts einen nativen, automatisch mitwachsenden Button (`Control 3010`, `min="260" max="740"`) mit **`Was bisher geschah überspringen`** bzw. **`Intro skip`** ein. **Kein Auto-Skip** (`autoSkipIntro = false`, `autoSkipRecap = false`). |
 | **[2. Nachtmodus / Dialog-Booster (`🌙`)](#2-nachtmodus--dialog-booster-drc-per-1-klick)** | **OSD-Button `🌙`** (Control `6010`) + aktive OSD-Markierung + Episoden-Persistenz | `skin.arctic.fuse.2/shortcuts/toggle_nightmode.py`<br>`skin.arctic.fuse.2/1080i/VideoOSD.xml`, `Includes_OSD.xml`, `Includes_Labels.xml`<br>`tmdbhelper/.../monitor/player.py` → `_apply_nightmode_if_active()` | Sendet 10× `Action(volampup)` (+10 dB in Kodis `SetDynamicRangeCompression` / `CAELimiter`: hebt leise Dialoge um Faktor `3,16×` an, während laute Effekte durch den Limiter bei `1.0` Full-Scale gedeckelt werden), markiert Button `6010` bei aktivem Nachtmodus im OSD mit **`AN`-Badge, `$VAR[ColorHighlight]`-Icon & Kreis-Ring** und schließt das OSD nach 5 Sek. automatisch. |
 | **[3. OSD-Header mit echtem Episodentitel](#3-osd-header--echter-episodentitel-label_osd_header)** | **Steuerkreuz Oben (`▲`)**, Pause oder Spulen | `xstreamscraper/.../scraper.py` → `get_episode_title()`, `_listitem()`<br>`skin.arctic.fuse.2/1080i/DialogSeekBar.xml` (Control `3099`)<br>`skin.arctic.fuse.2/1080i/Includes_Labels.xml` → `Label_OSD_Header` | Lädt bei Serien den echten deutschen Episodentitel von TMDb und zeigt `[Serientitel] • [Staffel]x[Folge] • [Episodentitel]` (bzw. bei Pause `Pause • ...` ohne Titel-Dopplung). |
 | **[4. Automatisches Ausblenden (5s / 2s Auto-Hide)](#4-automatisches-ausblenden-der-timeline-5s-osd-timer-mit-reset--2s-seekbar)** | Automatisch `5s` nach letzter OSD-Aktion (`VideoOSD.xml`) bzw. `2s` nach Spulen (`DialogSeekBar.xml`) | `skin.arctic.fuse.2/1080i/VideoOSD.xml`<br>`skin.arctic.fuse.2/1080i/Includes_Actions.xml` → `Action_OSD_Button`<br>`skin.arctic.fuse.2/1080i/DialogSeekBar.xml` | Jeder Fokuswechsel (`<onfocus>`) oder Klick (`<onclick>`) auf die OSD-Buttons/Slider setzt den 5-Sekunden-`AlarmClock(osd_timeout)` zurück. Reine Spul-Zeitleiste blendet 2 Sek. nach dem letzten 10s-Sprung aus. |
@@ -19,35 +19,38 @@
 ## 1. ⏩ Intro & „Was bisher geschah“ überspringen (TheIntroDB & manuelles Skip-Overlay)
 
 ### Kurzüberblick & Bedienung
-* Wenn für eine Serienfolge in **TheIntroDB** Zeitstempel für einen **Rückblick (`recap`)** oder ein **Intro (`intro`)** hinterlegt sind, erscheint exakt zu Beginn des jeweiligen Segments unten rechts der vorfokussierte Skip-Button:
-  * **Rückblick:** **`Was bisher geschah überspringen`** (breite 580px-Pill in `script-upnext-skip.xml`, damit der deutsche Text vollständig ohne Abschneiden lesbar ist).
-  * **Intro:** **`Intro skip`** (kompakte 260px-Pill).
+* Wenn für eine Serienfolge in **TheIntroDB** gültige Zeitstempel für einen **Rückblick (`recap`)** oder ein **Intro (`intro`)** hinterlegt sind, erscheint zu Beginn des jeweiligen Segments unten rechts der vorfokussierte Skip-Button:
+  * **Rückblick:** **`Was bisher geschah überspringen`**
+  * **Intro:** **`Intro skip`**
+  * Der Button passt seine Breite automatisch an die Textlänge an (`min="260" max="740"`, rechtsbündige `<control type="grouplist">` in `script-upnext-skip.xml`).
 * **Kein automatisches Überspringen:** Sowohl Rückblick als auch Intro laufen normal weiter, solange du nichts drückst (`autoSkipRecap = false`, `autoSkipIntro = false`).
 * **Mitte / OK drücken:** Springt sofort ans Ende des jeweiligen Segments (`player.seekTime(end)`). Folgt direkt nach dem Rückblick ein Intro, erscheint anschließend automatisch der **`Intro skip`**-Button.
 * **Zurück-Taste drücken:** Schließt den Button nur für dieses eine Segment (`dismissed = True`), sodass er während desselben Segments nicht erneut aufpoppt – ein nachfolgendes Intro bleibt davon unberührt.
 * **Abwarten:** 1 Sekunde vor Ende des Segments (`END_MARGIN = 1.0`) blendet sich der Button von selbst wieder aus.
+* **Hinweis zu TheIntroDB-Einträgen `0–0`:** Auf TheIntroDB stehen `recap`-Einträge mit `start_ms: 0, end_ms: 0` für Community-Abstimmungen „Diese Folge hat keinen Rückblick“. Solche Platzhalter (sowie Segmente `< 3s`) werden bewusst ignoriert.
 
 ### Technischer Ablauf im Code
-1. **Abruf der Recap- & Intro-Segmente (`_fetch_intro_segments` in [`kodi/addons/plugin.video.themoviedb.helper/resources/tmdbhelper/lib/monitor/player.py`](../kodi/addons/plugin.video.themoviedb.helper/resources/tmdbhelper/lib/monitor/player.py)):**
-   * Wird bei jedem Episodenstart (auch nach einem automatischen Staffelwechsel auf `S+1, E01`) in einem eigenen `SafeThread` aus `_queue_episodes_worker()` gestartet.
-   * Sendet einen HTTP-GET-Request (Timeout `4.0s`, Header `User-Agent: Kodi-TMDbHelper/6.0`) an:
-     ```text
-     https://api.theintrodb.org/v4/media?tmdb_id={tmdb_id}&season={season}&episode={episode}
-     ```
-     Antwortet TheIntroDB mit `HTTP 404` und liegt eine `imdb_id` (`tt...`) vor, erfolgt automatisch ein Fallback-Request mit `imdb_id={imdb_id}`.
-   * Validiert jedes Segment in `data.get('recap')` und `data.get('intro')`:
-     * `end_ms` muss vorhanden sein; fehlt `start_ms` (z. B. `start_ms: null` bei einem Rückblick ab `0:00`), wird `start_ms = 0` gesetzt.
-     * Umrechnung in Sekunden: `start_sec = float(start_ms) / 1000.0`, `end_sec = float(end_ms) / 1000.0`.
+1. **Externe IDs (`tvdb_id`, `imdb_id`) direkt aus TMDb ([`scraper.py`](../kodi/addons/script.module.xstreamscraper/resources/lib/scraper.py)):**
+   * `get_details()` fragt TMDb mit `append_to_response=alternative_titles,external_ids` ab.
+   * `_extract_external_ids()` liest `tvdb_id` und `imdb_id` aus und `_listitem()` schreibt `tvshow.tvdb`, `tvdb`, `tvshow.imdb` und `imdb` direkt auf Kodis `VideoInfoTag`.
+2. **Sofort-Start vor Artwork & Ratings (`get_playingitem` & `_fetch_intro_segments` in [`kodi/addons/plugin.video.themoviedb.helper/resources/tmdbhelper/lib/monitor/player.py`](../kodi/addons/plugin.video.themoviedb.helper/resources/tmdbhelper/lib/monitor/player.py)):**
+   * `PlayerMonitor.get_playingitem()` ruft `self.queue_autoplay_episodes()` **unmittelbar nach Auflösung des `VideoInfoTag`** auf – noch **vor** den synchronen Aufrufen `update_artwork()`, `player_item.get_ratings()` und `set_properties()`. So verzögern langsames Artwork-Cropping/Blurring oder Ratings-Anfragen niemals die Abfrage von `0:00`-Rückblicken.
+   * `_fetch_intro_segments()` wartet maximal `1.0s` (5 × `0.2s`) auf `getTotalTime()` und baut anschließend priorisierte TheIntroDB-v4-Kandidaten-URLs (Timeout **`8.0s`**, Parameter **`details=true`** für echte `confidence`/`submission_count`-Werte):
+     1. **`tvdb_id`** (native Primär-ID von TheIntroDB v4 – am schnellsten, ohne serverseitige TMDB→TVDB-Auflösung; zuerst mit `duration_ms`, dann ohne `duration_ms`).
+     2. **`tmdb_id`** (mit `duration_ms` falls kein `tvdb_id` vorliegt, sowie ohne `duration_ms`).
+     3. **`imdb_id`** (`tt...`, Fallback).
+   * Bei HTTP 404, Netzwerk-Timeout oder leerer Antwort ohne verwertbare `recap`/`intro`-Segmente wird automatisch der nächste Fallback-Kandidat abgefragt.
+   * `_parse_introdb_response()` validiert jedes Segment in `recap` und `intro`:
+     * `end_ms` muss vorhanden sein; `start_ms: null` wird auf `0` normiert.
      * **Gültigkeitsregeln:** `start_sec >= 0.0`, `end_sec > start_sec`, Mindestlänge **`(end_sec - start_sec) >= 3.0` Sekunden**, und (sofern `total_time > 0`) **`end_sec < (total_time - 2.0)`**.
-     * **Deduplizierung:** Gibt die API mehrere überlappende Kandidaten desselben Typs zurück, wird nach `confidence + submission_count * 0.001` sortiert und das bestbewertete nicht-überlappende Segment übernommen.
-   * **Sofort-Versand für `0:00`-Rückblicke:** Sobald `skip_segments` vorliegen und `_queue_episodes_worker()` die Playlist noch lädt, wird ein erstes `Other.upnext_data`-Signal mit einer eindeutigen `session_id` sofort an `service.upnext` gesendet (so erscheint „Was bisher geschah überspringen“ ohne Wartezeit direkt ab Sekunde 0). Nach Abschluss von `playlist_ready.wait(timeout=6.0)` folgt das angereicherte Signal (`next_episode`, `play_url`) mit **derselben `session_id`**.
-2. **Überwachung, Session-Erhalt & Einblendung in `service.upnext` ([`skip.py`](../kodi/addons/service.upnext/resources/lib/skip.py), [`monitor.py`](../kodi/addons/service.upnext/resources/lib/monitor.py), [`strings.po`](../kodi/addons/service.upnext/resources/language/resource.language.de_de/strings.po)):**
-   * `UpNextMonitor.onNotification()` setzt `self.skipper.reset()` nur zurück, wenn sich die `session_id` ändert – das zweite, angereicherte Signal der laufenden Folge schließt oder resettet einen bereits offenen/übersprungenen Recap-Button also nicht.
-   * `UpNextMonitor.run()` ruft jede Sekunde `self.skipper.update(self.api.data, play_time)` auf.
-   * `active_segment(segments, play_time, self.handled)` ignoriert bereits übersprungene oder geschlossene Segmente und prüft `start <= play_time < (end - 1.0)` (`END_MARGIN = 1.0`).
-   * `SkipButton.onInit()` setzt die Window-Properties `label` (`#30052` = `Intro skip`, `#30053` = `Was bisher geschah überspringen`), `kind` (`intro` / `recap`) und `wide` (`true` bei mehr als 16 Zeichen).
-   * In [`kodi/addons/skin.arctic.fuse.2/1080i/script-upnext-skip.xml`](../kodi/addons/skin.arctic.fuse.2/1080i/script-upnext-skip.xml) wird abhängig von `Window.Property(wide)` automatisch zwischen der **260px-Pill** (`Intro skip`) und der **580px-Pill** (`Was bisher geschah überspringen`) umgeschaltet.
-3. **Aktion bei Tastendruck (`SkipButton` & `Skipper.skip`):**
+     * **Deduplizierung:** Überlappende Kandidaten desselben Typs werden nach `confidence + submission_count * 0.001` sortiert und dedupliziert.
+   * **Sofort-Versand für `0:00`-Rückblicke:** Sobald `skip_segments` vorliegen und `_queue_episodes_worker()` die Playlist noch lädt, wird ein erstes `Other.upnext_data`-Signal mit eindeutiger `session_id` sofort an `service.upnext` gesendet. Nach Abschluss von `playlist_ready.wait(timeout=6.0)` folgt das angereicherte Signal (`next_episode`, `play_url`) mit **derselben `session_id`**.
+3. **Überwachung, Session-Erhalt & Einblendung in `service.upnext` ([`skip.py`](../kodi/addons/service.upnext/resources/lib/skip.py), [`monitor.py`](../kodi/addons/service.upnext/resources/lib/monitor.py), [`strings.po`](../kodi/addons/service.upnext/resources/language/resource.language.de_de/strings.po)):**
+   * `UpNextMonitor.onNotification()` setzt `self.skipper.reset()` nur zurück, wenn sich die `session_id` ändert – das zweite, angereicherte Signal der laufenden Folge schließt oder resettet einen bereits offenen/übersprungenen Recap-Button nicht.
+   * `active_segment(segments, play_time, self.handled)` klemmt eventuellen Start-Jitter auf `max(0.0, play_time)`, ignoriert bereits übersprungene oder geschlossene Segmente und prüft `start <= pos < (end - 1.0)` (`END_MARGIN = 1.0`).
+   * `Skipper.update()` nutzt `localize(30052/30053)` mit deutschem `FALLBACK_LABELS`-Schutz (`Intro skip` / `Was bisher geschah überspringen`), und `SkipButton.onInit()` setzt sowohl `Window.Property(label)` als auch direkt `getControl(3010).setLabel(self.label)`.
+   * [`kodi/addons/skin.arctic.fuse.2/1080i/script-upnext-skip.xml`](../kodi/addons/skin.arctic.fuse.2/1080i/script-upnext-skip.xml) nutzt eine native rechtsbündige `<control type="grouplist">` mit einem einzelnen Auto-Width-`<control type="button" id="3010">` (`<width min="260" max="740">auto</width>`).
+4. **Aktion bei Tastendruck (`SkipButton` & `Skipper.skip`):**
    * Bei Klick auf Control **`3010`** prüft `Skipper.skip(segment)` `now < segment[2] - 1.0`, schließt den Button (`self.hide()`) und führt `self.player.seekTime(segment[2])` aus.
    * Das Segment wird in `self.handled` gespeichert, sodass der Button für dieses Segment nicht erneut erscheint.
 

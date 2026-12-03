@@ -54,9 +54,9 @@ Das Hauptmenü zeigt direkt den aktuell aktiven GitHub-Branch sowie den lokal in
 3. Erstellt (sofern aktiviert) ein komprimiertes Vorab-Backup unter `userdata/addon_data/script.googletv.updater/backups/`.
 4. Entpackt alle Dateien aus `kodi/addons/` und `kodi/userdata/` nach `special://home/` (ignoriert `__pycache__`, `*.pyc`, `.DS_Store` sowie profilspezifische `script-skinvariables-generator-includes--kodiprofile-*.xml`).
 5. Bereinigt archivierte Alt-Komponenten (`plugin.video.adulthideout`, `service.adulthideout.core`, `secret_remote.xml`, `open_adult.py`).
-6. Stellt die gesicherten Logins wieder her (`restore_credentials()`).
+6. Stellt die gesicherten Logins wieder her (`restore_credentials()`), prüft die XML-/JSON-Integrität der Trakt-OAuth-Daten und erzwingt bei vorhandenem Trakt-Login `sync_provider_* = trakt` in `plugin.video.themoviedb.helper/settings.xml`.
 7. Setzt die Kodi-21-Optimierungen (`general.addonupdates = 1`, `filecache.memorysize = 64`, `filecache.buffermode = 4`, `filecache.readfactor = 400`, `videoplayer.adjustrefreshrate = 2`) sowohl in `guisettings.xml` als auch live im laufenden Kodi-Prozess über JSON-RPC (`Settings.SetSettingValue`).
-8. Aktiviert alle enthaltenen Add-ons per JSON-RPC (`Addons.SetAddonEnabled`), lädt Keymaps & Skin neu und bietet einen sauberen Kodi-Neustart an.
+8. Wartet nach `UpdateLocalAddons()` `1500 ms`, aktiviert alle enthaltenen Add-ons sowie kritische Sync-/Helper-Module (`script.module.tmdbhelper.sync.trakt`, `script.module.tmdbhelper.sync.kodi`, `plugin.video.themoviedb.helper`, `service.upnext`, `script.module.xstreamscraper`) per JSON-RPC (`Addons.SetAddonEnabled`), synchronisiert die Trakt-Laufzeit-Sitzung (inkl. Cooldown-Reset), lädt Keymaps & Skin neu und bietet einen sauberen Kodi-Neustart an.
 
 ### B. Schnell-Update (`mode="quick"`)
 * Entpackt aus dem gewählten Branch ausschließlich:
@@ -70,9 +70,9 @@ Das Hauptmenü zeigt direkt den aktuell aktiven GitHub-Branch sowie den lokal in
 
 ## 4. 🔒 Automatischer Schutz von Trakt, YouTube & Stream-Historie
 
-Damit du dich nach einem Update am Fernseher niemals neu bei Trakt oder YouTube anmelden musst, sichert [`backup_manager.py`](../kodi/addons/script.googletv.updater/resources/lib/backup_manager.py) vor jedem Update automatisch:
-* **Trakt-Token (TMDb Helper):** `<setting id="trakt_token">...</setting>` aus `userdata/addon_data/plugin.video.themoviedb.helper/settings.xml`.
-* **Trakt-Sync OAuth-Sitzung:** `userdata/addon_data/script.module.tmdbhelper.sync.trakt/settings.xml`.
+Damit du dich nach einem Update am Fernseher nicht neu bei Trakt oder YouTube anmelden musst, sichert [`backup_manager.py`](../kodi/addons/script.googletv.updater/resources/lib/backup_manager.py) in Zusammenarbeit mit [`ui.py`](../kodi/addons/script.googletv.updater/resources/lib/ui.py) vor jedem Update automatisch:
+* **Trakt-Sync OAuth-Sitzung (inkl. Laufzeit-Recovery):** Liest `userdata/addon_data/script.module.tmdbhelper.sync.trakt/settings.xml` sowie zusätzlich den Live-Token aus Kodis `Window(10000)` (`TMDbHelper.TraktUserToken`) und der laufenden Add-on-Instanz aus, wählt automatisch den neuesten gültigen OAuth-JSON-Token (`created_at`), repariert beschädigtes XML, leert veraltete Auth-Cooldowns (`TMDbHelper.TraktRefreshTimeStamp`, `TraktIsAuth`) und synchronisiert den Token zurück in die Live-Instanz. Ist auf dem Gerät kein gültiger Trakt-Token vorhanden, warnt der Abschlussdialog ausdrücklich.
+* **Trakt-Token & Sync-Provider (TMDb Helper):** Bewahrt ggf. vorhandenes `<setting id="trakt_token">...</setting>` (ohne selbstschließende Tags zu beschädigen) und stellt sicher, dass `sync_provider_watched`, `sync_provider_watchlist`, `sync_provider_collection` und `sync_provider_scrobbling` auf `trakt` stehen.
 * **YouTube TV-OAuth:** `access_manager.json`, `api_keys.json` und `settings.xml` aus `userdata/addon_data/plugin.video.youtube/`.
 * **xStream Stream-Historie:** `userdata/addon_data/script.module.xstreamscraper/stream_history.json`.
 * **Updater-Konfiguration:** `settings.xml` und `state.json` aus `userdata/addon_data/script.googletv.updater/`.
