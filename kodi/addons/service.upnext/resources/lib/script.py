@@ -98,11 +98,16 @@ def test_popup(window):
 
 
 def test_skip_button():
-    from skip import LABELS, make_button
-    button = make_button(localize(LABELS['intro']), on_skip=lambda: None)
-    button.show()
-    Monitor().waitForAbort(10)
-    button.close()
+    from skip import FALLBACK_LABELS, LABELS, make_button
+    monitor = Monitor()
+    for kind, duration in (('intro', 4), ('recap', 6)):
+        label = localize(LABELS[kind]) or FALLBACK_LABELS.get(kind, '')
+        button = make_button(label, on_skip=lambda: None, kind=kind)
+        button.show()
+        aborted = monitor.waitForAbort(duration)
+        button.close()
+        if aborted:
+            break
 
 
 def open_settings():

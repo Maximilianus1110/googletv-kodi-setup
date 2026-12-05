@@ -780,26 +780,35 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
                     imdb_raw = str(cached_ids.get('imdb')).strip()
 
             base_q = f"season={int(season)}&episode={int(episode)}&details=true"
-            urls = []
-            # Priority 1: TVDB (native TheIntroDB v4 identity — fastest, avoids server-side TMDB->TVDB lookup)
-            if _valid_int_id(tvdb_raw):
-                if dur_q:
-                    urls.append(f"https://api.theintrodb.org/v4/media?tvdb_id={tvdb_raw}&{base_q}{dur_q}")
-                urls.append(f"https://api.theintrodb.org/v4/media?tvdb_id={tvdb_raw}&{base_q}")
-            # Priority 2: TMDB
+            # Build ordered candidates: (source_id_kind, source_id_val, has_duration, url)
+            # Priority 1: TMDB — TMDbHelper's season/episode numbers are in TMDB order, and TheIntroDB v4
+            # translates TMDB coordinates to its TVDB storage record natively (~150ms).
+            # Priority 2: TVDB fallback (if TMDB fails or maps to a different record).
+            # Priority 3: IMDb fallback.
+            queries = []
             if _valid_int_id(tmdb_id):
-                if dur_q and not _valid_int_id(tvdb_raw):
-                    urls.append(f"https://api.theintrodb.org/v4/media?tmdb_id={tmdb_id}&{base_q}{dur_q}")
-                urls.append(f"https://api.theintrodb.org/v4/media?tmdb_id={tmdb_id}&{base_q}")
-            # Priority 3: IMDb
+                if dur_q:
+                    queries.append(('tmdb', str(tmdb_id).strip(), True, f"https://api.theintrodb.org/v4/media?tmdb_id={tmdb_id}&{base_q}{dur_q}"))
+                queries.append(('tmdb', str(tmdb_id).strip(), False, f"https://api.theintrodb.org/v4/media?tmdb_id={tmdb_id}&{base_q}"))
+            if _valid_int_id(tvdb_raw):
+                if dur_q and not _valid_int_id(tmdb_id):
+                    queries.append(('tvdb', tvdb_raw, True, f"https://api.theintrodb.org/v4/media?tvdb_id={tvdb_raw}&{base_q}{dur_q}"))
+                queries.append(('tvdb', tvdb_raw, False, f"https://api.theintrodb.org/v4/media?tvdb_id={tvdb_raw}&{base_q}"))
             if imdb_raw.startswith('tt'):
-                urls.append(f"https://api.theintrodb.org/v4/media?imdb_id={imdb_raw}&{base_q}")
+                queries.append(('imdb', imdb_raw, False, f"https://api.theintrodb.org/v4/media?imdb_id={imdb_raw}&{base_q}"))
 
-            best_segments = []
+            segments_by_kind = {'recap': [], 'intro': []}
             best_offset = None
             last_counts = {'recap': 0, 'intro': 0}
+            resolved_base_tvdb_ids = set()
 
-            for req_url in urls:
+            for id_kind, id_val, has_dur, req_url in queries:
+                if segments_by_kind['recap'] and segments_by_kind['intro']:
+                    break
+                # Avoid a redundant un-filtered TVDB request when TMDB already returned the exact same TVDB record
+                if id_kind == 'tvdb' and not has_dur and id_val in resolved_base_tvdb_ids:
+                    continue
+
                 req = urllib.request.Request(
                     req_url,
                     headers={'User-Agent': 'Kodi-TMDbHelper/6.0', 'Accept': 'application/json'},
@@ -817,6 +826,9 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
                 if not isinstance(data, dict):
                     continue
 
+                if not has_dur and data.get('tvdb_id'):
+                    resolved_base_tvdb_ids.add(str(data.get('tvdb_id')).strip())
+
                 # Refresh total_time in case duration became available during HTTP fetch
                 if total_time <= 0 and self.isPlayingVideo():
                     total_time = self.getTotalTime()
@@ -825,17 +837,38 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
                 last_counts = counts
                 if offset is not None and best_offset is None:
                     best_offset = offset
-                if segs:
-                    best_segments = segs
+
+                added_any = False
+                for kind in ('recap', 'intro'):
+                    if not segments_by_kind[kind]:
+                        kind_segs = [s for s in segs if s.get('kind') == kind]
+                        if kind_segs:
+                            segments_by_kind[kind] = kind_segs
+                            added_any = True
+
+                if added_any:
                     xbmc_log(
                         f"[IntroSkip] Matched {req_url} (raw recap={counts['recap']}, intro={counts['intro']}) -> {segs}",
                         LOGINFO,
                     )
+                else:
+                    xbmc_log(
+                        f"[IntroSkip] No new usable segments from {req_url} (raw recap={counts['recap']}, intro={counts['intro']}, raw_recap={data.get('recap')})",
+                        LOGINFO,
+                    )
+
+                if segments_by_kind['recap'] and segments_by_kind['intro']:
                     break
-                xbmc_log(
-                    f"[IntroSkip] No usable skip_segments from {req_url} (raw recap={counts['recap']}, intro={counts['intro']})",
-                    LOGINFO,
-                )
+                # Once a base (non-duration) query succeeded with segments and we don't have a differing TVDB id to try, stop early
+                if not has_dur and (segments_by_kind['recap'] or segments_by_kind['intro']) and (
+                    not _valid_int_id(tvdb_raw) or tvdb_raw in resolved_base_tvdb_ids
+                ):
+                    break
+
+            best_segments = sorted(
+                segments_by_kind['recap'] + segments_by_kind['intro'],
+                key=lambda item: item['start'],
+            )
 
             if best_segments:
                 payload['skip_segments'] = best_segments

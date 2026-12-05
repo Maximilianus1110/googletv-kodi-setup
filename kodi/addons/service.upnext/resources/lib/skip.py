@@ -80,11 +80,11 @@ class SkipButton(WindowXMLDialog):
             ctrl = self.getControl(BUTTON)
             if self.label and hasattr(ctrl, 'setLabel'):
                 ctrl.setLabel(self.label)
-        except RuntimeError:
+        except Exception:  # pylint: disable=broad-exception-caught
             pass
         try:
             self.setFocusId(BUTTON)
-        except RuntimeError:
+        except Exception:  # pylint: disable=broad-exception-caught
             pass
 
     def onClick(self, controlId):  # pylint: disable=invalid-name
