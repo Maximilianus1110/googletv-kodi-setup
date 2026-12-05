@@ -870,13 +870,6 @@ def _listitem(url, label, meta=None):
 			if meta.get('year'):
 				try: info_tag.setYear(int(meta['year']))
 				except: pass
-			if meta.get('resume_time') and float(meta['resume_time']) > 0:
-				info_tag.setResumePoint(float(meta['resume_time']))
-				o.setProperty('StartOffset', str(float(meta['resume_time'])))
-			elif meta.get('play_from_start'):
-				info_tag.setResumePoint(0.0)
-				o.setProperty('StartOffset', '0')
-				o.setProperty('ResumeTime', '0')
 			infodict = {
 				'mediatype': 'episode' if is_tv else 'movie',
 				'title': ep_title or label,
@@ -889,6 +882,23 @@ def _listitem(url, label, meta=None):
 				try: infodict['year'] = int(meta['year'])
 				except: pass
 			o.setInfo('video', infodict)
+			if meta.get('resume_time') and float(meta['resume_time']) > 0:
+				r_time = float(meta['resume_time'])
+				try:
+					r_total = float(meta.get('total_time') or 0)
+				except (TypeError, ValueError):
+					r_total = 0.0
+				if r_total <= r_time:
+					r_total = max(r_time + 600.0, 3600.0)
+				# Kodi 21 CBookmark::IsSet() requires totalTimeInSeconds > 0.0!
+				info_tag.setResumePoint(r_time, r_total)
+				o.setProperty('StartOffset', str(r_time))
+				o.setProperty('ResumeTime', str(r_time))
+				o.setProperty('TotalTime', str(r_total))
+			elif meta.get('play_from_start'):
+				info_tag.setResumePoint(0.0, 0.0)
+				o.setProperty('StartOffset', '0')
+				o.setProperty('ResumeTime', '0')
 		except Exception as e:
 			logger.info("Fehler beim Setzen von VideoInfoTag: %s" % e)
 	if ".m3u8" in url:
@@ -925,7 +935,79 @@ def _update_tmdbhelper_playerstring(meta):
 	except Exception:
 		pass
 
+def _publish_pending_seek(meta, mode, target=0.0, total=0.0):
+	"""Hand off resume/start enforcement to the persistent TMDbHelper PlayerMonitor service."""
+	try:
+		is_tv = isinstance(meta, dict) and meta.get('type') == 'tv'
+		payload = {
+			'mode': mode,
+			'target': float(target or 0.0),
+			'total': float(total or 0.0),
+			'tmdb_type': 'episode' if is_tv else 'movie',
+			'tmdb_id': str(meta.get('tmdb_id') or '') if isinstance(meta, dict) else '',
+			'season': int(meta['season']) if (is_tv and meta.get('season')) else None,
+			'episode': int(meta['episode']) if (is_tv and meta.get('episode')) else None,
+			'ts': time.time(),
+		}
+		xbmcgui.Window(10000).setProperty('xstream.pending_seek', json.dumps(payload))
+	except Exception:
+		pass
+
+def _apply_resume_context(meta):
+	"""Resolve resume vs. play-from-start intent once and store it in-place so failover _replay() keeps it."""
+	if not isinstance(meta, dict):
+		return {}
+	win = xbmcgui.Window(10000)
+	argv_from_start = any(str(a).lower() == 'resume:false' for a in sys.argv[1:])
+	raw_from_start = win.getProperty('xstream.play_from_start')
+	raw_target_resume = win.getProperty('xstream.target_resume')
+	win.clearProperty('xstream.play_from_start')
+	win.clearProperty('xstream.target_resume')
+
+	if not meta.get('resume_time') and not meta.get('play_from_start'):
+		# Check explicit xstream.target_resume FIRST: Kodi can pass resume:false to the nested
+		# xstreamscraper plugin even when the user chose "Resume" in TMDbHelper.
+		parsed_resume = False
+		if raw_target_resume and "|" in raw_target_resume:
+			try:
+				parts = raw_target_resume.split("|")
+				if len(parts) >= 3:
+					r_val, r_total, r_ts = float(parts[0]), float(parts[1]), float(parts[2])
+				else:
+					r_val, r_total, r_ts = float(parts[0]), 0.0, float(parts[1])
+				if (time.time() - r_ts) < 90 and r_val > 0:
+					meta['resume_time'] = r_val
+					if r_total > 0:
+						meta['total_time'] = r_total
+					parsed_resume = True
+			except Exception:
+				pass
+		if not parsed_resume:
+			from_start_fresh = False
+			if raw_from_start:
+				try:
+					from_start_fresh = (time.time() - float(raw_from_start)) < 90
+				except (TypeError, ValueError):
+					from_start_fresh = False
+			if argv_from_start or from_start_fresh:
+				meta['play_from_start'] = True
+
+	target_resume = float(meta['resume_time']) if (meta.get('resume_time') and float(meta['resume_time']) > 0) else 0.0
+	target_total = float(meta['total_time']) if (meta.get('total_time') and float(meta['total_time']) > 0) else 0.0
+	force_zero = bool(meta.get('play_from_start')) and target_resume <= 0
+	if target_resume > 0:
+		_publish_pending_seek(meta, 'resume', target=target_resume, total=target_total)
+	elif force_zero:
+		_publish_pending_seek(meta, 'start', target=0.0, total=0.0)
+	return meta
+
 def _enforce_playback_offset(target=0.0, force_zero=False):
+	# Only needed as fallback if TMDbHelper's persistent PlayerMonitor service is not running.
+	try:
+		if xbmcgui.Window(10000).getProperty('TMDbHelper.ServiceStarted') == 'True':
+			return
+	except Exception:
+		pass
 	import threading
 	def _worker():
 		try:
@@ -933,10 +1015,9 @@ def _enforce_playback_offset(target=0.0, force_zero=False):
 			monitor = xbmc.Monitor()
 			deadline = time.monotonic() + 8.0
 			while time.monotonic() < deadline and not monitor.abortRequested():
-				if player.isPlayingVideo() and player.getTotalTime() > 0:
+				if player.isPlayingVideo() and (player.getTotalTime() > 0 or player.getTime() >= 0.5):
 					if force_zero:
-						# Watch first 1.5s after start in case Kodi applies an internal bookmark after onAVStarted
-						check_end = time.monotonic() + 1.5
+						check_end = time.monotonic() + 2.0
 						while time.monotonic() < check_end and not monitor.abortRequested():
 							if player.isPlayingVideo() and player.getTime() > 15.0:
 								player.seekTime(0.0)
@@ -954,25 +1035,7 @@ def _enforce_playback_offset(target=0.0, force_zero=False):
 
 def _play(url, meta=None):
 	global resolved
-	meta = dict(meta) if isinstance(meta, dict) else {}
-	win = xbmcgui.Window(10000)
-	argv_from_start = any(str(a).lower() == 'resume:false' for a in sys.argv[1:])
-	raw_from_start = win.getProperty('xstream.play_from_start')
-	raw_target_resume = win.getProperty('xstream.target_resume')
-	win.clearProperty('xstream.play_from_start')
-	win.clearProperty('xstream.target_resume')
-
-	if not meta.get('resume_time'):
-		if argv_from_start or (raw_from_start and (time.time() - float(raw_from_start)) < 60):
-			meta['play_from_start'] = True
-		elif raw_target_resume and "|" in raw_target_resume:
-			try:
-				r_val, r_ts = raw_target_resume.split("|", 1)
-				if (time.time() - float(r_ts)) < 60 and float(r_val) > 0:
-					meta['resume_time'] = float(r_val)
-			except Exception:
-				pass
-
+	meta = _apply_resume_context(meta if isinstance(meta, dict) else {})
 	label = xbmc.getInfoLabel("ListItem.Label")
 	if not label and meta:
 		label = meta.get("title", "")
@@ -991,6 +1054,7 @@ def _play(url, meta=None):
 
 def _replay(player, url, label, meta=None):
 	# Der Aufruf von Kodi ist schon mit dem gescheiterten Stream beantwortet, also direkt abspielen.
+	meta = _apply_resume_context(meta if isinstance(meta, dict) else {})
 	_update_tmdbhelper_playerstring(meta)
 	o, path = _listitem(url, label, meta)
 	player.play(path, o)

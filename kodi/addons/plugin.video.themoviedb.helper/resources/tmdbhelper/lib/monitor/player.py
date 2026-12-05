@@ -466,6 +466,10 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
             self.episode,
         )
 
+        # Apply any pending resume / play-from-start offset even on same-item stream switches
+        if self.dbtype in ('movie', 'episode', ):
+            self._consume_pending_playback_offset()
+
         # Avoid resetting the same item
         if self.previous_item and self.current_item == self.previous_item:
             return
@@ -524,6 +528,105 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
         # Start the selected scrobblers after any resume seek.
         self.wait_for_seek(10)
         self.scrobbler_start()
+
+    def _consume_pending_playback_offset(self):
+        try:
+            import json, time
+            from xbmcgui import Window
+            from tmdbhelper.lib.addon.thread import SafeThread
+
+            win = Window(10000)
+            raw = win.getProperty('xstream.pending_seek')
+            if not raw:
+                return
+            data = json.loads(raw)
+            ts = float(data.get('ts') or 0.0)
+            if (time.time() - ts) > 90.0:
+                win.clearProperty('xstream.pending_seek')
+                return
+
+            mode = str(data.get('mode') or '').strip().lower()
+            target = float(data.get('target') or 0.0)
+            if mode not in ('resume', 'start'):
+                win.clearProperty('xstream.pending_seek')
+                return
+
+            # Guard against applying a stale seek to a different movie/episode
+            pending_id = str(data.get('tmdb_id') or '').strip()
+            if pending_id and self.tmdb_id and str(self.tmdb_id).strip() != pending_id:
+                return
+            if self.dbtype == 'episode':
+                p_season = data.get('season')
+                p_episode = data.get('episode')
+                if p_season is not None and self.season is not None and int(p_season) != int(self.season):
+                    return
+                if p_episode is not None and self.episode is not None and int(p_episode) != int(self.episode):
+                    return
+
+            win.clearProperty('xstream.pending_seek')
+            expected_file = self.getPlayingFile() if self.isPlayingVideo() else ''
+            SafeThread(
+                target=self._enforce_playback_offset_worker,
+                args=(mode, target, expected_file),
+            ).start()
+        except Exception:
+            pass
+
+    def _enforce_playback_offset_worker(self, mode, target, expected_file=''):
+        import time
+        from xbmc import log as xbmc_log, LOGINFO
+        mon = Monitor()
+        try:
+            deadline = time.monotonic() + 12.0
+            while time.monotonic() < deadline and not mon.abortRequested():
+                if self.isPlayingVideo():
+                    if expected_file and self.getPlayingFile() and self.getPlayingFile() != expected_file:
+                        return
+                    if self.getTotalTime() > 0 or self.getTime() >= 0.5:
+                        break
+                if mon.waitForAbort(0.2):
+                    return
+            else:
+                return
+
+            if mode == 'resume' and target > 1.0:
+                # Give Kodi a brief moment to apply any native StartOffset before seeking manually
+                if mon.waitForAbort(0.4):
+                    return
+                if not self.isPlayingVideo():
+                    return
+                if expected_file and self.getPlayingFile() and self.getPlayingFile() != expected_file:
+                    return
+                total = self.getTotalTime()
+                safe_target = min(target, total - 5.0) if total > 30.0 else target
+                if safe_target <= 1.0:
+                    return
+                now = self.getTime()
+                if now < safe_target - 5.0:
+                    xbmc_log(f"[PlaybackOffset] Resuming from {now:.1f}s -> {safe_target:.1f}s (total={total:.1f}s)", LOGINFO)
+                    self.seekTime(safe_target)
+                    # Verify once after 1.2s in case HLS/inputstream.adaptive snapped back to 0 on initial keyframe
+                    if not mon.waitForAbort(1.2) and self.isPlayingVideo():
+                        if not expected_file or not self.getPlayingFile() or self.getPlayingFile() == expected_file:
+                            after = self.getTime()
+                            if after < safe_target - 10.0:
+                                xbmc_log(f"[PlaybackOffset] Retry HLS resume seek {after:.1f}s -> {safe_target:.1f}s", LOGINFO)
+                                self.seekTime(safe_target)
+            elif mode == 'start':
+                check_end = time.monotonic() + 3.0
+                while time.monotonic() < check_end and not mon.abortRequested():
+                    if not self.isPlayingVideo():
+                        return
+                    if expected_file and self.getPlayingFile() and self.getPlayingFile() != expected_file:
+                        return
+                    if self.getTime() > 15.0:
+                        xbmc_log(f"[PlaybackOffset] Forcing play-from-start from {self.getTime():.1f}s -> 0.0s", LOGINFO)
+                        self.seekTime(0.0)
+                        return
+                    if mon.waitForAbort(0.2):
+                        return
+        except Exception as exc:
+            xbmc_log(f"[PlaybackOffset] Offset enforcement failed: {exc}", LOGINFO)
 
     def _apply_nightmode_if_active(self):
         try:

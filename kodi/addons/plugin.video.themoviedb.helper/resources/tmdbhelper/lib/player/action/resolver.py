@@ -186,26 +186,187 @@ class PlayerResolverNone(PlayerResolverBase):
         if self.handle is None:
             return self.path
 
+    @staticmethod
+    def _lookup_kodi_resume_bookmark(full_url='', tmdb_type='', tmdb_id=None, season=None, episode=None):
+        """Read Kodi's local MyVideos*.db resume bookmark (type=1) in read-only mode."""
+        try:
+            import os, re, sqlite3
+            from urllib.parse import parse_qsl
+            import xbmcvfs
+            db_dir = xbmcvfs.translatePath('special://database/')
+            if not db_dir or not os.path.isdir(db_dir):
+                return 0.0, 0.0
+            candidates = []
+            for fname in os.listdir(db_dir):
+                m = re.match(r'^MyVideos(\d+)\.db$', fname, flags=re.IGNORECASE)
+                if m:
+                    candidates.append((int(m.group(1)), os.path.join(db_dir, fname)))
+            if not candidates:
+                return 0.0, 0.0
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            db_path = candidates[0][1]
+        except Exception:
+            return 0.0, 0.0
+
+        conn = None
+        try:
+            conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=0.5)
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT p.strPath, f.strFilename, b.timeInSeconds, b.totalTimeInSeconds "
+                "FROM bookmark b "
+                "JOIN files f ON f.idFile = b.idFile "
+                "JOIN path p ON p.idPath = f.idPath "
+                "WHERE b.type = 1 AND b.timeInSeconds > 0 "
+                "AND (p.strPath LIKE 'plugin://plugin.video.themoviedb.helper%' "
+                "     OR p.strPath LIKE 'plugin://script.module.xstreamscraper%') "
+                "ORDER BY b.idBookmark DESC LIMIT 200"
+            )
+            rows = cur.fetchall()
+            target_id = str(tmdb_id).strip() if tmdb_id is not None else ''
+            is_ep = season is not None and episode is not None and str(season).strip() != '' and str(episode).strip() != ''
+            fallback_match = None
+
+            for str_path, str_filename, t_sec, tot_sec in rows:
+                p_str = str_path or ''
+                f_str = str_filename or ''
+                combined = p_str + f_str
+                try:
+                    t_val = float(t_sec or 0.0)
+                    tot_val = float(tot_sec or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if t_val <= 0.0:
+                    continue
+                if full_url and combined == full_url:
+                    return t_val, tot_val
+                if fallback_match is None and target_id:
+                    q = f_str.split('?', 1)[1] if '?' in f_str else ''
+                    if not q:
+                        continue
+                    params = dict(parse_qsl(q, keep_blank_values=True))
+                    row_id = str(params.get('tmdb_id') or params.get('id') or '').strip()
+                    if row_id != target_id:
+                        continue
+                    row_s = str(params.get('season') or '').strip()
+                    row_e = str(params.get('episode') or '').strip()
+                    if is_ep:
+                        if row_s == str(int(season)) and row_e == str(int(episode)):
+                            fallback_match = (t_val, tot_val)
+                    else:
+                        row_type = str(params.get('tmdb_type') or '').strip().lower()
+                        if not row_s and not row_e and row_type in ('', 'movie'):
+                            fallback_match = (t_val, tot_val)
+
+            if fallback_match:
+                return fallback_match
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        return 0.0, 0.0
+
     @cached_property
     def listitem(self):
-        import sys, time
+        import json, sys, time
+        from xbmc import getInfoLabel
         from xbmcgui import Window
+
         is_resume = any(str(a).lower() == 'resume:true' for a in sys.argv[1:])
         is_from_start = any(str(a).lower() == 'resume:false' for a in sys.argv[1:])
-        resume_time = self.player.item.details.infoproperties.get('ResumeTime')
+
+        item_tmdb_id = getattr(self.player.item, 'tmdb_id', None)
+        item_tmdb_type = getattr(self.player.item, 'tmdb_type', None) or ''
+        item_season = getattr(self.player.item, 'season', None)
+        item_episode = getattr(self.player.item, 'episode', None)
+
+        def _to_float(val):
+            try:
+                return float(val) if val not in (None, '') else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
+        prop_resume = _to_float(self.player.item.details.infoproperties.get('ResumeTime'))
+        prop_total = _to_float(self.player.item.details.infoproperties.get('TotalTime'))
+
+        full_url = ''
+        if len(sys.argv) >= 3 and str(sys.argv[0]).startswith('plugin://'):
+            full_url = f'{sys.argv[0]}{sys.argv[2]}'
+        elif len(sys.argv) >= 1 and str(sys.argv[0]).startswith('plugin://'):
+            full_url = str(sys.argv[0])
+
+        db_resume, db_total = self._lookup_kodi_resume_bookmark(
+            full_url=full_url,
+            tmdb_type=item_tmdb_type,
+            tmdb_id=item_tmdb_id,
+            season=item_season,
+            episode=item_episode,
+        )
+
+        # Prefer Kodi's exact local bookmark (matches the MM:SS shown in the Resume dialog),
+        # falling back to TMDbHelper's Trakt-synced ResumeTime and ListItem GUI property.
+        resume_time = db_resume if db_resume > 0 else prop_resume
+        total_time = db_total if db_total > 0 else prop_total
+        if is_resume and resume_time <= 0:
+            gui_resume = _to_float(getInfoLabel('ListItem.Property(ResumeTime)'))
+            gui_total = _to_float(getInfoLabel('ListItem.Property(TotalTime)'))
+            if gui_resume > 0:
+                resume_time = gui_resume
+            if total_time <= 0 and gui_total > 0:
+                total_time = gui_total
+
         win = Window(10000)
-        if is_resume and resume_time and float(resume_time) > 0:
-            win.setProperty('xstream.target_resume', f"{float(resume_time)}|{time.time()}")
+        pending_identity = {
+            'tmdb_type': 'episode' if (item_season is not None and item_episode is not None) else 'movie',
+            'tmdb_id': str(item_tmdb_id) if item_tmdb_id is not None else '',
+            'season': int(item_season) if item_season not in (None, '') else None,
+            'episode': int(item_episode) if item_episode not in (None, '') else None,
+        }
+
+        if is_resume:
             win.clearProperty('xstream.play_from_start')
+            if resume_time > 0:
+                safe_total = total_time if total_time > resume_time else max(resume_time + 600.0, 3600.0)
+                now_ts = time.time()
+                win.setProperty('xstream.target_resume', f'{resume_time}|{safe_total}|{now_ts}')
+                win.setProperty('xstream.pending_seek', json.dumps({
+                    **pending_identity,
+                    'mode': 'resume',
+                    'target': resume_time,
+                    'total': safe_total,
+                    'ts': now_ts,
+                }))
+                # Ensure infotagger sets a complete CBookmark (time + total > 0 so CBookmark::IsSet() is True)
+                self.player.item.details.infoproperties['ResumeTime'] = int(resume_time)
+                self.player.item.details.infoproperties['TotalTime'] = int(safe_total)
+            else:
+                win.clearProperty('xstream.target_resume')
+                win.clearProperty('xstream.pending_seek')
         else:
             win.clearProperty('xstream.target_resume')
-            if is_from_start or (resume_time and float(resume_time) > 0):
-                win.setProperty('xstream.play_from_start', str(time.time()))
+            if is_from_start or resume_time > 0:
+                now_ts = time.time()
+                win.setProperty('xstream.play_from_start', str(now_ts))
+                win.setProperty('xstream.pending_seek', json.dumps({
+                    **pending_identity,
+                    'mode': 'start',
+                    'target': 0.0,
+                    'total': 0.0,
+                    'ts': now_ts,
+                }))
+            else:
+                win.clearProperty('xstream.play_from_start')
+                win.clearProperty('xstream.pending_seek')
             self.player.item.details.infoproperties.pop('ResumeTime', None)
             self.player.item.details.infoproperties.pop('TotalTime', None)
             self.player.item.details.infoproperties.pop('StartOffset', None)
             self.player.item.details.infoproperties.pop('StartPercent', None)
             self.player.item.details.infolabels.pop('resumetime', None)
+
         self.player.item.details.params = {}
         self.player.item.details.path = self.path
         self.player.item.details.infoproperties['isPlayable'] = 'false' if self.is_folder else 'true'
@@ -213,7 +374,7 @@ class PlayerResolverNone(PlayerResolverBase):
         li = self.player.item.details.get_listitem()
         if not is_resume:
             try:
-                li.getVideoInfoTag().setResumePoint(0.0)
+                li.getVideoInfoTag().setResumePoint(0.0, 0.0)
                 li.setProperty('StartOffset', '0')
                 li.setProperty('ResumeTime', '0')
             except Exception:
