@@ -15,7 +15,7 @@ from utils import addon_path, get_setting_bool, localize, log as ulog
 
 SKIPPABLE = ('intro', 'recap')
 LABELS = {'intro': 30052, 'recap': 30053}
-FALLBACK_LABELS = {'intro': 'Intro skip', 'recap': 'Was bisher geschah überspringen'}
+FALLBACK_LABELS = {'intro': 'Intro skip', 'recap': 'Recap skip'}
 AUTO_SKIP_SETTINGS = {'intro': 'autoSkipIntro', 'recap': 'autoSkipRecap'}
 # No button for the last second of a range: the skip would land where playback already is.
 END_MARGIN = 1.0

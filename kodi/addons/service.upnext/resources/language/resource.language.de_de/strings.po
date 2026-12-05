@@ -109,7 +109,7 @@ msgstr "Intro skip"
 
 msgctxt "#30053"
 msgid "Skip recap"
-msgstr "Was bisher geschah überspringen"
+msgstr "Recap skip"
 
 msgctxt "#30060"
 msgid "[B]UP NEXT DEMO MODE ENABLED[/B]"

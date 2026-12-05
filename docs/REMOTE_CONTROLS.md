@@ -62,9 +62,9 @@ Wenn du im Video **Steuerkreuz Oben (`▲`)** drückst, liegt der Fokus standard
 
 Diese beiden Dialoge sind eigenständige, nicht-modale `WindowXMLDialog`-Fenster von `service.upnext`:
 
-### A. `Intro skip` & `Was bisher geschah überspringen`-Button (`script-upnext-skip.xml` / [`skip.py`](../kodi/addons/service.upnext/resources/lib/skip.py))
+### A. `Intro skip` & `Recap skip`-Button (`script-upnext-skip.xml` / [`skip.py`](../kodi/addons/service.upnext/resources/lib/skip.py))
 * **Sichtbarkeit:** Nur wenn TheIntroDB für die laufende Folge ein gültiges Rückblick- (`recap`) oder Intro-Segment (`intro`, `>= 3.0s`) geliefert hat und `start <= play_time < end - 1.0` gilt.
-* **Fokus:** Liegt sofort auf Button **`3010`** (`Was bisher geschah überspringen` bzw. `Intro skip` als automatisch mitwachsende Pill, `min="260" max="740"`).
+* **Fokus:** Liegt sofort auf Button **`3010`** (`Recap skip` bzw. `Intro skip` als automatisch mitwachsende Pill, `min="260" max="740"`).
 * **Tasten:**
   * **Mitte / OK:** Springt sofort zu `segment['end']` (`player.seekTime`) und schließt das Overlay.
   * **Zurück (`Back`):** Setzt `dismissed = True` und blendet den Button für den Rest dieses Segments aus (ein nachfolgendes Intro erscheint weiterhin).

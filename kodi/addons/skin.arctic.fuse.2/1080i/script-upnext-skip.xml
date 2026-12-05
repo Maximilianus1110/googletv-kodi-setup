@@ -16,7 +16,7 @@
             <orientation>horizontal</orientation>
             <align>right</align>
 
-            <!-- Native auto-width skip pill (auto-sizes from 'Intro skip' up to 'Was bisher geschah überspringen') -->
+            <!-- Native auto-width skip pill (auto-sizes for 'Intro skip' and 'Recap skip') -->
             <control type="button" id="3010">
                 <width min="260" max="740">auto</width>
                 <height>68</height>
