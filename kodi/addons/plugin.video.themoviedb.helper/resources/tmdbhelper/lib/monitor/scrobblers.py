@@ -8,14 +8,22 @@ class PlayerProviderScrobbler(PlayerScrobbler):
 
 
 class PlayerScrobblers:
-    def __init__(self, total_time, providers, syncdata):
+    def __init__(self, total_time, providers, syncdata, item_meta=None):
         self.scrobblers = tuple(
-            PlayerProviderScrobbler(total_time, provider, syncdata) for provider in providers)
-        self.ratings = PlayerScrobbler(total_time, None, syncdata)
+            PlayerProviderScrobbler(total_time, provider, syncdata, item_meta=item_meta) for provider in providers)
+        self.ratings = PlayerScrobbler(total_time, None, syncdata, item_meta=item_meta)
 
     @property
     def players(self):
         return (*self.scrobblers, self.ratings)
+
+    @property
+    def has_started(self):
+        return any(player.started for player in self.players)
+
+    def update_total_time(self, total_time):
+        for player in self.players:
+            player.update_total_time(total_time)
 
     def update_time(self, tmdb_type, tmdb_id, current_time):
         for player in self.players:

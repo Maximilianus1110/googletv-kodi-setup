@@ -2,7 +2,7 @@
 <window>
     <defaultcontrol always="true">3010</defaultcontrol>
     <controls>
-        <control type="group">
+        <control type="grouplist">
             <animation type="WindowOpen" reversible="false">
                 <effect type="fade" start="0" end="100" time="250" />
             </animation>
@@ -11,50 +11,25 @@
             </animation>
             <right>60</right>
             <bottom>100</bottom>
-            <width>260</width>
+            <width>780</width>
             <height>68</height>
+            <orientation>horizontal</orientation>
+            <align>right</align>
 
-            <!-- Dark backing pill -->
-            <control type="image">
-                <width>260</width>
-                <height>68</height>
-                <texture border="20" colordiffuse="e6141414">common/box.png</texture>
-            </control>
-
-            <!-- Skip Intro Button (focused high-contrast pill, manual click only) -->
+            <!-- Native auto-width skip pill (auto-sizes from 'Intro skip' up to 'Was bisher geschah überspringen') -->
             <control type="button" id="3010">
-                <width>260</width>
+                <width min="260" max="740">auto</width>
                 <height>68</height>
                 <label>$INFO[Window.Property(label)]</label>
                 <font>font_main_bold</font>
                 <textcolor>eeffffff</textcolor>
                 <focusedcolor>ff121212</focusedcolor>
-                <align>left</align>
+                <align>center</align>
                 <aligny>center</aligny>
-                <textoffsetx>66</textoffsetx>
+                <textoffsetx>36</textoffsetx>
                 <texturefocus border="20" colordiffuse="f2ffffff">common/box.png</texturefocus>
                 <texturenofocus border="20" colordiffuse="cc181818">common/box.png</texturenofocus>
                 <pulseonselect>no</pulseonselect>
-            </control>
-
-            <!-- Crisp skip icon (forward-step, not 10s jump) -->
-            <control type="image">
-                <left>24</left>
-                <top>20</top>
-                <width>28</width>
-                <height>28</height>
-                <aspectratio>keep</aspectratio>
-                <texture colordiffuse="ff121212">special://skin/extras/icons/forward-step.png</texture>
-                <visible>Control.HasFocus(3010)</visible>
-            </control>
-            <control type="image">
-                <left>24</left>
-                <top>20</top>
-                <width>28</width>
-                <height>28</height>
-                <aspectratio>keep</aspectratio>
-                <texture colordiffuse="eeffffff">special://skin/extras/icons/forward-step.png</texture>
-                <visible>!Control.HasFocus(3010)</visible>
             </control>
         </control>
     </controls>

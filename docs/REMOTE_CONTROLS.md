@@ -62,12 +62,12 @@ Wenn du im Video **Steuerkreuz Oben (`▲`)** drückst, liegt der Fokus standard
 
 Diese beiden Dialoge sind eigenständige, nicht-modale `WindowXMLDialog`-Fenster von `service.upnext`:
 
-### A. `Intro skip`-Button (`script-upnext-skip.xml` / [`skip.py`](../kodi/addons/service.upnext/resources/lib/skip.py))
-* **Sichtbarkeit:** Nur wenn TheIntroDB für die laufende Folge ein gültiges Intro-Segment (`>= 3.0s`) geliefert hat und `start <= play_time < end - 1.0` gilt.
-* **Fokus:** Liegt sofort auf Button **`3010`** (`Intro skip`).
+### A. `Intro skip` & `Was bisher geschah überspringen`-Button (`script-upnext-skip.xml` / [`skip.py`](../kodi/addons/service.upnext/resources/lib/skip.py))
+* **Sichtbarkeit:** Nur wenn TheIntroDB für die laufende Folge ein gültiges Rückblick- (`recap`) oder Intro-Segment (`intro`, `>= 3.0s`) geliefert hat und `start <= play_time < end - 1.0` gilt.
+* **Fokus:** Liegt sofort auf Button **`3010`** (`Was bisher geschah überspringen` bzw. `Intro skip` als automatisch mitwachsende Pill, `min="260" max="740"`).
 * **Tasten:**
   * **Mitte / OK:** Springt sofort zu `segment['end']` (`player.seekTime`) und schließt das Overlay.
-  * **Zurück (`Back`):** Setzt `dismissed = True` und blendet den Button für den Rest des Intros aus.
+  * **Zurück (`Back`):** Setzt `dismissed = True` und blendet den Button für den Rest dieses Segments aus (ein nachfolgendes Intro erscheint weiterhin).
 
 ### B. `UpNext`-Popup (`script-upnext-upnext.xml` / [`Includes_OSD.xml`](../kodi/addons/skin.arctic.fuse.2/1080i/Includes_OSD.xml))
 * **Sichtbarkeit:** Zu Beginn des Abspanns (`notification_offset` aus TheIntroDB, sofern mindestens 30 Sek. vor Folgenende) oder – falls keine Abspannzeiten bekannt sind – **immer 30 Sekunden vor Episodenende** (`autoPlaySeasonTime = 30`, `autoPlayTimeXS..XL = 30`; auch beim Wechsel auf die nächste Staffel `S+1, E01`).

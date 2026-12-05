@@ -4,10 +4,16 @@ from tmdbhelper.lib.monitor.scrobble import ScrobbleRequest, ScrobbleResult
 class ProviderScrobbler(ScrobbleRequest):
     def get_scrobbler_item(self):
         player = self.player
+        tmdb_id = player.tmdb_id
+        try:
+            if tmdb_id is not None and str(tmdb_id).strip().isdigit():
+                tmdb_id = int(str(tmdb_id).strip())
+        except (TypeError, ValueError):
+            pass
         if player.tmdb_type == 'movie':
-            return {'movie': {'ids': {'tmdb': player.tmdb_id}}, 'progress': player.progress}
+            return {'movie': {'ids': {'tmdb': tmdb_id}}, 'progress': player.progress}
         if player.tmdb_type == 'tv' and player.season >= 0 and player.episode > 0:
-            return {'show': {'ids': {'tmdb': player.tmdb_id}},
+            return {'show': {'ids': {'tmdb': tmdb_id}},
                     'episode': {'season': player.season, 'number': player.episode}, 'progress': player.progress}
 
     def send_request(self, method, payload):
