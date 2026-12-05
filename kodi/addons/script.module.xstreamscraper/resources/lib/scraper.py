@@ -315,10 +315,20 @@ def searchGlobal(sSearchText, searchtitles, isSerie, _type, _id, season, episode
     return sources
 
 def get_details(_type, _id):
-	url = "https://api.themoviedb.org/3/%s/%s?api_key=%s&language=de&region=DE&append_to_response=alternative_titles" % (_type, _id, api_key)
+	url = "https://api.themoviedb.org/3/%s/%s?api_key=%s&language=de&region=DE&append_to_response=alternative_titles,external_ids" % (_type, _id, api_key)
 	oRequest = cRequestHandler(url)
 	oRequest.cacheTime = 60 * 60 * 24 * 14
 	return oRequest.requestJson()
+
+def _extract_external_ids(data):
+	if not isinstance(data, dict):
+		return None, None
+	ext = data.get("external_ids")
+	if not isinstance(ext, dict):
+		ext = {}
+	imdb_id = data.get("imdb_id") or ext.get("imdb_id")
+	tvdb_id = data.get("tvdb_id") or ext.get("tvdb_id")
+	return imdb_id, tvdb_id
 
 def get_episode_title(_id, season, episode):
 	if not _id or not season or not episode:
@@ -558,6 +568,7 @@ def select_and_play(_type, _id, season, episode, resume_time=None):
 		if _type == "tv": isSerie, name, releaseDate = True, data["name"], data["first_air_date"]
 		else: isSerie, name, releaseDate = False, data["title"], data["release_date"]
 		ep_title = get_episode_title(_id, season, episode) if isSerie else None
+		imdb_id, tvdb_id = _extract_external_ids(data)
 		media_meta = {
 			'type': _type,
 			'tmdb_id': _id,
@@ -566,7 +577,8 @@ def select_and_play(_type, _id, season, episode, resume_time=None):
 			'title': name,
 			'episode_title': ep_title,
 			'year': releaseDate[:4] if releaseDate else None,
-			'imdb': data.get('imdb_id')
+			'imdb': imdb_id,
+			'tvdb': tvdb_id,
 		}
 		if resume_time:
 			media_meta['resume_time'] = resume_time
@@ -744,6 +756,7 @@ def _search_and_play(_type, _id, season, episode):
 	if _type == "tv": isSerie, name, releaseDate = True, data["name"], data["first_air_date"]
 	else: isSerie, name, releaseDate = False, data["title"], data["release_date"]
 	ep_title = get_episode_title(_id, season, episode) if isSerie else None
+	imdb_id, tvdb_id = _extract_external_ids(data)
 	media_meta = {
 		'type': _type,
 		'tmdb_id': _id,
@@ -752,7 +765,8 @@ def _search_and_play(_type, _id, season, episode):
 		'title': name,
 		'episode_title': ep_title,
 		'year': releaseDate[:4] if releaseDate else None,
-		'imdb': data.get('imdb_id')
+		'imdb': imdb_id,
+		'tvdb': tvdb_id,
 	}
 	key = "tv.%s.%s.%s" % (_id, season, episode) if isSerie else "movie.%s" % _id
 	cached = _get_preload_cache(key, pop=True)
@@ -838,6 +852,12 @@ def _listitem(url, label, meta=None):
 			if meta.get('imdb'):
 				info_tag.setUniqueID(str(meta['imdb']), 'imdb')
 				info_tag.setIMDBNumber(str(meta['imdb']))
+				if is_tv:
+					info_tag.setUniqueID(str(meta['imdb']), 'tvshow.imdb')
+			if meta.get('tvdb'):
+				info_tag.setUniqueID(str(meta['tvdb']), 'tvdb')
+				if is_tv:
+					info_tag.setUniqueID(str(meta['tvdb']), 'tvshow.tvdb')
 			if is_tv:
 				if meta.get('season'):
 					info_tag.setSeason(int(meta['season']))
@@ -880,6 +900,30 @@ def _listitem(url, label, meta=None):
 			o.setProperty('inputstream.adaptive.stream_headers', headers)
 	o.setPath(url)
 	return o, url
+
+def _update_tmdbhelper_playerstring(meta):
+	if not isinstance(meta, dict) or not meta.get('tmdb_id'):
+		return
+	try:
+		is_tv = meta.get('type') == 'tv'
+		payload = {
+			'tmdb_type': 'episode' if is_tv else 'movie',
+			'tmdb_id': str(meta['tmdb_id']),
+		}
+		if meta.get('imdb'):
+			payload['imdb_id'] = str(meta['imdb'])
+		if meta.get('tvdb'):
+			payload['tvdb_id'] = str(meta['tvdb'])
+		if is_tv:
+			season = int(meta.get('season') or 0)
+			episode = int(meta.get('episode') or 0)
+			if season <= 0 or episode <= 0:
+				return
+			payload['season'] = season
+			payload['episode'] = episode
+		xbmcgui.Window(10000).setProperty('TMDbHelper.PlayerInfoString', json.dumps(payload))
+	except Exception:
+		pass
 
 def _enforce_playback_offset(target=0.0, force_zero=False):
 	import threading
@@ -932,6 +976,7 @@ def _play(url, meta=None):
 	label = xbmc.getInfoLabel("ListItem.Label")
 	if not label and meta:
 		label = meta.get("title", "")
+	_update_tmdbhelper_playerstring(meta)
 	o, path = _listitem(url, label, meta)
 	resolved = True
 	target_resume = float(meta['resume_time']) if (meta.get('resume_time') and float(meta['resume_time']) > 0) else 0.0
@@ -946,5 +991,6 @@ def _play(url, meta=None):
 
 def _replay(player, url, label, meta=None):
 	# Der Aufruf von Kodi ist schon mit dem gescheiterten Stream beantwortet, also direkt abspielen.
+	_update_tmdbhelper_playerstring(meta)
 	o, path = _listitem(url, label, meta)
 	player.play(path, o)

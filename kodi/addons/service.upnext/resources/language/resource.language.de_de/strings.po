@@ -97,11 +97,11 @@ msgstr "Nächste Episode"
 
 msgctxt "#30050"
 msgid "Next episode in $INFO[Window.Property(credits_remaining)] s"
-msgstr ""
+msgstr "Nächste Episode in $INFO[Window.Property(credits_remaining)] s"
 
 msgctxt "#30051"
 msgid "Back: keep watching"
-msgstr ""
+msgstr "Zurück: Weiterschauen"
 
 msgctxt "#30052"
 msgid "Skip intro"
@@ -109,7 +109,7 @@ msgstr "Intro skip"
 
 msgctxt "#30053"
 msgid "Skip recap"
-msgstr ""
+msgstr "Recap skip"
 
 msgctxt "#30060"
 msgid "[B]UP NEXT DEMO MODE ENABLED[/B]"
@@ -139,7 +139,7 @@ msgstr "\"Stopp\"-Button statt \"Schließen\"-Button anzeigen"
 
 msgctxt "#30507"
 msgid "Use OK/Select for playback controls"
-msgstr ""
+msgstr "OK/Auswahl für Wiedergabesteuerung verwenden"
 
 msgctxt "#30600"
 msgid "Behaviour"
@@ -195,23 +195,23 @@ msgstr "Sehr lange Episoden  [COLOR gray]> 60 min[/COLOR]"
 
 msgctxt "#30625"
 msgid "Advance during credits after (seconds, 0 disables)"
-msgstr ""
+msgstr "Während des Abspanns automatisch weiterschalten nach (Sekunden, 0 deaktiviert)"
 
 msgctxt "#30627"
 msgid "Intros and recaps"
-msgstr ""
+msgstr "Intros und Rückblicke (Was bisher geschah)"
 
 msgctxt "#30629"
 msgid "Show a Skip button when the add-on marks them"
-msgstr ""
+msgstr "Überspringen-Button einblenden, sobald Segmente erkannt wurden"
 
 msgctxt "#30631"
 msgid "Skip intros automatically"
-msgstr ""
+msgstr "Intros automatisch überspringen"
 
 msgctxt "#30633"
 msgid "Skip recaps automatically"
-msgstr ""
+msgstr "„Was bisher geschah“ automatisch überspringen"
 
 msgctxt "#30700"
 msgid "Expert"
@@ -255,4 +255,4 @@ msgstr "StillWatchingSimple-Popup anzeigen…"
 
 msgctxt "#30813"
 msgid "Test Skip button"
-msgstr ""
+msgstr "Überspringen-Button testen"

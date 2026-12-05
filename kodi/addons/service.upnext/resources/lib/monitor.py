@@ -98,17 +98,22 @@ class UpNextMonitor(Monitor):
             try:
                 total_time = self.player.getTotalTime()
             except RuntimeError:
-                self.wait_for_player('player.getTotalTime()')
-                continue
-
-            if total_time == 0:
-                self.wait_for_player('playback duration')
-                continue
+                total_time = 0
 
             try:
                 play_time = self.player.getTime()
             except RuntimeError:
                 self.wait_for_player('player.getTime()')
+                continue
+
+            if total_time <= 0:
+                # HLS / adaptive streams can report total_time == 0 during startup (or throughout playback).
+                # Skip segments (especially 0:00 recaps) only depend on play_time, so evaluate them immediately.
+                try:
+                    self.skipper.update(self.api.data, play_time)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    self.log('Skip button failed:\n%s' % format_exc(), 0)
+                self.wait_for_player('playback duration')
                 continue
 
             timer = getattr(self.player.state, 'watch_timer', None)
@@ -278,10 +283,14 @@ class UpNextMonitor(Monitor):
             self.log('Received data from sender %s is not JSON: %s' % (sender, data), 2)
             return
 
+        prev_session = (self.api.data or {}).get('session_id') if isinstance(self.api.data, dict) else None
+        new_session = decoded_data.get('session_id') if isinstance(decoded_data, dict) else None
+
         self.clear_sleep_state()
         self._playback_state = None
         self._waiting_for = None
-        self.skipper.reset()
+        if not prev_session or prev_session != new_session:
+            self.skipper.reset()
         self.playback_manager.handle_demo()
         decoded_data.update(id='%s_play_action' % sender.replace('.SIGNAL', ''))
         self.api.addon_data_received(decoded_data, encoding=encoding)

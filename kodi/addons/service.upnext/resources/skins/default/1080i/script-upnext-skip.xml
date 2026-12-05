@@ -4,7 +4,7 @@
 <window>
     <defaultcontrol always="true">3010</defaultcontrol>
     <controls>
-        <control type="group">
+        <control type="grouplist">
             <animation type="WindowOpen" reversible="false">
                 <effect type="fade" start="0" end="100" time="300" />
             </animation>
@@ -13,12 +13,15 @@
             </animation>
             <right>60</right>
             <bottom>90</bottom>
-            <width>340</width>
+            <width>680</width>
             <height>64</height>
+            <orientation>horizontal</orientation>
+            <align>right</align>
             <control type="button" id="3010">
                 <label>$INFO[Window.Property(label)]</label>
-                <width>340</width>
+                <width min="340" max="640">auto</width>
                 <height>64</height>
+                <textoffsetx>24</textoffsetx>
                 <font>font20_title</font>
                 <textcolor>eeffffff</textcolor>
                 <focusedcolor>eeffffff</focusedcolor>
